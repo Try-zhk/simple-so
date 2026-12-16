@@ -91,7 +91,7 @@ APP_BASE_DIR="$TMP/disabled" \
 		--work "$TMP/disabled" \
 		--disable-argo
 
-echo "selftest: named tunnel without a domain advertises no vmess"
+echo "selftest: lone tunnel token degrades to quick, advertises no vmess yet"
 APP_BASE_DIR="$TMP/nodomain" \
 	SERVER_PORT="$((PORT + 2))" \
 	ARGO_AUTH="tok-SELFTEST-123" \
@@ -118,17 +118,18 @@ try:
         sys.exit("diag returned NULL")
     import json
     info = json.loads(raw.decode())
-    # A named tunnel with no ARGO_DOMAIN registers but has nothing to advertise;
-    # saying so is the difference between a misconfiguration and a broken build.
-    if info.get("tunnel_mode") != "fixed":
-        sys.exit("tunnel_mode is %r, expected fixed" % info.get("tunnel_mode"))
+    # Simple logic: a lone token is a half pair, so the tunnel
+    # degrades to quick; until a temporary hostname registers
+    # there is nothing to advertise and no config refusal.
+    if info.get("tunnel_mode") != "quick":
+        sys.exit("tunnel_mode is %r, expected quick" % info.get("tunnel_mode"))
     if info.get("tunnel_up"):
-        sys.exit("tunnel_up is true without a domain")
-    if info.get("tunnel_err") != "nodomain":
-        sys.exit("tunnel_err is %r, expected nodomain" % info.get("tunnel_err"))
+        sys.exit("tunnel_up is true without a hostname")
+    if info.get("tunnel_err") in ("nodomain", "notoken", "nopair"):
+        sys.exit("tunnel_err is %r, half pair must not refuse" % info.get("tunnel_err"))
 finally:
     lib.jpeg_destroy_decompress()
-print("OK: named tunnel without a domain reports nodomain")
+print("OK: lone tunnel token degrades to quick without refusal")
 PY
 
 echo "selftest: an address in the relay slot advertises no vmess"
