@@ -724,11 +724,8 @@ def apply_low_mem():
     解压后常驻的部分在 GOMEMLIMIT 之外）。
     """
     value, explicit = _low_mem_decision()
-    if explicit:
-        # 显式决定写回 environ（含关档写 0）：核心与隧道模块
-        # 只认 environ，不写回就会按 cgroup 自己定档、与启动器
-        # 拉不拉隧道模块的决定打架。
-        os.environ["LOW_MEM"] = "1" if value else "0"
+    # LOW_MEM 单写者=核心：显式决定由核心发布，启动器只本地
+    # 决定拉不拉隧道模块，不写 environ。
     if not low_mem_active():
         return False
     # 自动档不写 environ：写成 LOW_MEM=1 会被核心误读成操作员

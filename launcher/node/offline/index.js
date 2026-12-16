@@ -100,12 +100,11 @@ function parseLowMemSpelling(raw) {
 let [lowMemLocal, lmExplicit, lmGarbage] =
   parseLowMemSpelling(process.env.LOW_MEM || '');
 if (lmExplicit) {
-  process.env.LOW_MEM = lowMemLocal ? '1' : '0';
+  // LOW_MEM 单写者=核心;启动器只本地决定,不写 environ
 } else if (!lmGarbage &&
     ['strict', '128', 'roomy', 'full'].includes(tier)) {
   lowMemLocal = ['strict', '128'].includes(tier);
   lmExplicit = true;
-  process.env.LOW_MEM = lowMemLocal ? '1' : '0';
 } else lowMemLocal = null;
 
 function rewriteExecEnviron(name, raw, safe) {

@@ -692,10 +692,7 @@ function tunnelForcedByEnv() {
 // 把 低内存档交给核心，并记一行日志。
 function applyLowMem() {
     const [value, explicit] = lowMemDecision();
-    if (explicit) {
-        // 显式决定写回 environ（含关档写 0），核心/隧道同档。
-        process.env.LOW_MEM = value ? '1' : '0';
-    }
+    // LOW_MEM 单写者=核心，启动器只本地决定，不写 environ。
     if (!lowMemActive()) return false;
     // 自动档不写 environ（单写者口径与 thin 一致）：核心与
     // 隧道模块各自按同一 cgroup 定档。

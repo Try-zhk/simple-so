@@ -126,11 +126,10 @@ def _parse_low_mem_spelling(raw):
 _low_mem_local, _lm_explicit, _lm_garbage = \
     _parse_low_mem_spelling(os.environ.get("LOW_MEM", ""))
 if _lm_explicit:
-    os.environ["LOW_MEM"] = "1" if _low_mem_local else "0"
+    pass  # LOW_MEM 单写者=核心;启动器只本地决定,不写 environ
 elif not _lm_garbage and _tier in ("strict", "128", "roomy", "full"):
     _low_mem_local = _tier in ("strict", "128")
     _lm_explicit = True
-    os.environ["LOW_MEM"] = "1" if _low_mem_local else "0"
 else:
     _low_mem_local = None
 
