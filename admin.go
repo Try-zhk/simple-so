@@ -760,13 +760,6 @@ func (g *adminGuard) recordFailure(key, scope string) int {
 	return f.count
 }
 
-func (g *adminGuard) clearFailures(key string) {
-	key = adminMergeLockKey(key)
-	g.mu.Lock()
-	delete(g.failures, key)
-	g.mu.Unlock()
-}
-
 // clearFailuresIfIdle clears the failure budget only when no
 // other attempt for the key is in flight: a concurrent guess
 // whose failure lands after the clear would otherwise restart

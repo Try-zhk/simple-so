@@ -276,7 +276,3 @@ func SetCookie(value string) string {
 	return cookieName + "=" + value + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
 		strconv.Itoa(int(SessionLifetime/time.Second))
 }
-
-func ClearCookie() string {
-	return cookieName + "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
-}
