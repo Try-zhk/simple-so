@@ -444,7 +444,7 @@ func classifyConnectorDetail(raw string) string {
 	case containsAny(s, "origin", "ingress", "connection refused to",
 		"dial tcp 127.0.0.1", "502", "503"):
 		return "ingress"
-	case containsAny(s, "7844", "argotunnel", "edge", "i/o timeout",
+	case containsAny(s, "7844", "edge", "i/o timeout",
 		"dial tcp", "connection refused", "network is unreachable",
 		"no route to host"):
 		return "edge-dial"
