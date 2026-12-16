@@ -29,12 +29,67 @@ TIMING_FIELDS = ["t_proc_start", "t_bind", "t_first_game_resp",
 
 
 def const_bytes(name):
+    # 常量可为拼接表达式（arenaHead + "<style>" + arenaCSS + ...）：
+    # 在源码上逐项求值 raw/引号字面量与已定义常量名，
+    # 未知项 fail-closed，不猜。
     text = (ROOT / "site_content.go").read_text(encoding="utf-8")
-    match = re.search(r"const %s = `(.*?)`" % name, text, re.S)
-    if not match:
-        raise SystemExit("const %s not found; ledger refuses to guess"
-                         % name)
-    return match.group(1).encode("utf-8")
+    memo = {}
+
+    def evaluate(const_name, seen):
+        if const_name in memo:
+            return memo[const_name]
+        match = re.search(r"(?m)^const %s = " % re.escape(const_name),
+                          text)
+        if not match or const_name in seen:
+            raise SystemExit(
+                "const %s not found; ledger refuses to guess"
+                % const_name)
+        i, parts = match.end(), []
+        while True:
+            while i < len(text) and text[i] in " \t":
+                i += 1
+            ch = text[i]
+            if ch == "`":
+                j = text.index("`", i + 1)
+                parts.append(text[i + 1:j])
+                i = j + 1
+            elif ch == '"':
+                j = i + 1
+                while text[j] != '"':
+                    j += 2 if text[j] == "\\" else 1
+                parts.append(json.loads(text[i:j + 1]))
+                i = j + 1
+            else:
+                ident = re.match(r"\w+", text[i:])
+                if not ident:
+                    raise SystemExit(
+                        "const %s: unparseable term; ledger "
+                        "refuses to guess" % const_name)
+                parts.append(evaluate(
+                    ident.group(0), seen | {const_name}))
+                i += ident.end()
+            while i < len(text) and text[i] in " \t\r":
+                i += 1
+            if i < len(text) and text[i] == "+":
+                i += 1
+                while i < len(text) and text[i] in " \t\r\n":
+                    i += 1
+                continue
+            if i < len(text) and text[i] == "\n":
+                # 续行只认行尾 +（已处理）或下一行以 + 开头。
+                j = i + 1
+                while j < len(text) and text[j] in " \t":
+                    j += 1
+                if j < len(text) and text[j] == "+":
+                    i = j + 1
+                    while i < len(text) and text[i] in " \t\r\n":
+                        i += 1
+                    continue
+            break
+        memo[const_name] = "".join(parts)
+        return memo[const_name]
+
+    return evaluate(name, set()).encode("utf-8")
 
 
 def arena_parts():
