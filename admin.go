@@ -1870,14 +1870,14 @@ func (s *runtimeState) healSettingsLayer(kept, updates map[string]string, relayO
 	// rotationOwned lost the burned set exactly in the escape
 	// window (disk lost + panel rotated + unrelated save), after
 	// which a burned token could be set back. The notification
-	// debounce record and the hard switches (OFFLINE/TUNNEL_MODE)
+	// debounce record and the hard switch (OFFLINE)
 	// ride along for the same disk-loss reason; the sourceCopy
 	// guard below still refuses stock copies of every one.
 	keys := []string{"ADMIN_PASSWORD_HASH", "CODEC_KEY", "MODULE_KEY",
 		"ACCESS_TOKEN_BURNED", "ACCESS_TOKEN_PANEL_FP",
 		"NOTIFY_LAST_SIG", "NOTIFY_LAST_AT", "NOTIFY_LAST_TEMP",
 		"NOTIFY_PART_SIG", "NOTIFY_PART_DONE",
-		"OFFLINE_MODE", "DISABLE_ARGO", "TUNNEL_MODE",
+		"OFFLINE_MODE", "DISABLE_ARGO",
 		"API_PATH", "ADMIN_PATH",
 		honeypotPendingKey}
 	if relayOwned {
@@ -1890,7 +1890,7 @@ func (s *runtimeState) healSettingsLayer(kept, updates map[string]string, relayO
 		keys = append(keys, "NOTIFY_CONSOLE")
 	}
 	if relayOwned {
-		keys = append(keys, "TUNNEL_ENABLE", "TUNNEL_SECRET", "PUBLIC_HOST", "TUNNEL_MODE")
+		keys = append(keys, "TUNNEL_ENABLE", "TUNNEL_SECRET", "PUBLIC_HOST")
 	}
 	if rotationOwned {
 		keys = append(keys, "ACCESS_TOKEN", "ACCESS_TOKEN_PREV", "ACCESS_TOKEN_PREV_UNTIL",
@@ -2136,6 +2136,10 @@ func (s *runtimeState) persistAdminSettingsMode(updates map[string]string, commi
 			kept[k] = v
 		}
 	}
+	// TUNNEL_MODE is retired: never decides, never persists.
+	// Any stock entry (settings/heal/memory) dies on the next
+	// save instead of resurrecting as a phantom decision.
+	delete(kept, "TUNNEL_MODE")
 	if len(stripped) > 0 {
 		sort.Strings(stripped)
 		operatorWarnf("settings cleanup: removed panel-environment copies of %s from the settings file (the panel variables remain the live source; console values under those names cannot be told apart from copies)",
@@ -2170,6 +2174,7 @@ func (s *runtimeState) persistAdminSettingsMode(updates map[string]string, commi
 		for _, k := range legacyReachKeys {
 			delete(s.envOverrides, k)
 		}
+		delete(s.envOverrides, "TUNNEL_MODE")
 		for _, k := range purgeMemory {
 			if _, inUpdates := updates[k]; inUpdates {
 				continue

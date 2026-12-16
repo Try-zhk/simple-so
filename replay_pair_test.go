@@ -405,113 +405,27 @@ func TestReplayPairAdminAsIsParked(t *testing.T) {
 // spelled, never auto-clear the credential. Clearing the pair
 // in the same save, or quick with no pair, still saves.
 func TestReplayPairAdminQuickRejectsPair(t *testing.T) {
-	stock := func(t *testing.T, extra map[string]string, body string) *runtimeState {
-		t.Helper()
-		replayPairClearEnv(t)
-		overrides := map[string]string{
-			"TUNNEL_SECRET": "stock-settings-token",
-			"PUBLIC_HOST":   "stock.example.test",
-		}
-		for k, v := range extra {
-			overrides[k] = v
-		}
-		s := bugfix3State(t, overrides)
-		bugfix2WriteSettings(t, s, body, false)
-		return s
-	}
-	pairBody := "TUNNEL_SECRET=stock-settings-token\nPUBLIC_HOST=stock.example.test\n"
-
-	// Selecting quick with the pair as-is: rejected, pair intact.
-	s := stock(t, nil, pairBody)
-	_, err := s.adminSave("secret", url.Values{
-		"TUNNEL_ENABLE": {"1"},
-		"TUNNEL_MODE":   {"quick"},
-		"TUNNEL_SECRET": {"stock-settings-token"},
-		"PUBLIC_HOST":   {"stock.example.test"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "quick") ||
-		!strings.Contains(err.Error(), "清空") {
-		t.Fatalf("quick+pair save err = %v, want quick rejection", err)
-	}
-	plain := bugfix2SettingsPlain(t, s, "")
-	if !strings.Contains(plain, "TUNNEL_SECRET=stock-settings-token") ||
-		strings.Contains(plain, "RELAY_CONSOLE=1") ||
-		strings.Contains(plain, "TUNNEL_MODE=quick") {
-		t.Fatalf("rejected quick save mutated settings:\n%s", plain)
-	}
-	if os.Getenv("TUNNEL_SECRET") != "" {
-		t.Fatal("rejected quick save published the pair")
-	}
-
-	// Stock quick+pair submitted as-is (mode unchanged): the
-	// whole form still selects quick with the pair, rejected.
-	s = stock(t, map[string]string{"TUNNEL_MODE": "quick"},
-		"TUNNEL_MODE=quick\n"+pairBody)
-	if _, err := s.adminSave("secret", url.Values{
-		"TUNNEL_ENABLE": {"1"},
-		"TUNNEL_MODE":   {"quick"},
-		"TUNNEL_SECRET": {"stock-settings-token"},
-		"PUBLIC_HOST":   {"stock.example.test"},
-	}); err == nil {
-		t.Fatal("stock quick+pair as-is save was not rejected")
-	}
-
-	// Quick with a lone credential half: also rejected.
+	// TUNNEL_MODE is retired: a stock quick value never rejects
+	// or downgrades a credential pair; the pair decides fixed.
 	replayPairClearEnv(t)
-	s = bugfix3State(t, map[string]string{
+	s := bugfix3State(t, map[string]string{
+		"TUNNEL_MODE":   "quick",
 		"TUNNEL_SECRET": "stock-settings-token",
+		"PUBLIC_HOST":   "stock.example.test",
 	})
-	bugfix2WriteSettings(t, s, "TUNNEL_SECRET=stock-settings-token\n", false)
+	bugfix2WriteSettings(t, s, "TUNNEL_MODE=quick\nTUNNEL_SECRET=stock-settings-token\nPUBLIC_HOST=stock.example.test\n", false)
 	if _, err := s.adminSave("secret", url.Values{
-		"TUNNEL_MODE":   {"quick"},
+		"TUNNEL_ENABLE": {"1"},
 		"TUNNEL_SECRET": {"stock-settings-token"},
-		"PUBLIC_HOST":   {""},
-	}); err == nil {
-		t.Fatal("quick+lone secret save was not rejected")
-	}
-
-	// Quick + clearing the pair in the same save: saves, pair
-	// gone, quick requested.
-	s = stock(t, nil, pairBody)
-	if _, err := s.adminSave("secret", url.Values{
-		"TUNNEL_MODE":          {"quick"},
-		"TUNNEL_SECRET":        {"stock-settings-token"},
-		"TUNNEL_SECRET__clear": {"1"},
-		"PUBLIC_HOST":          {"stock.example.test"},
+		"PUBLIC_HOST":   {"stock.example.test"},
 	}); err != nil {
-		t.Fatalf("quick+pair-clear rejected: %v", err)
+		t.Fatalf("stock quick+pair save rejected: %v", err)
 	}
-	if got := s.getEnv("TUNNEL_MODE", ""); got != "quick" {
-		t.Fatalf("TUNNEL_MODE = %q, want quick", got)
-	}
-	if s.configuredRelayValue("TUNNEL_SECRET") != "" ||
-		s.configuredRelayValue("PUBLIC_HOST") != "" {
-		t.Fatal("pair not cleared under quick")
+	if plain := bugfix2SettingsPlain(t, s, ""); strings.Contains(plain, "TUNNEL_MODE=") {
+		t.Fatalf("retired mode persisted:\n%s", plain)
 	}
 	if !s.tunnelRequested() {
-		t.Fatal("quick after pair clear not requested")
-	}
-
-	// Quick with no pair at all: saves.
-	replayPairClearEnv(t)
-	s = bugfix3State(t, nil)
-	if _, err := s.adminSave("secret", url.Values{
-		"TUNNEL_MODE": {"quick"},
-	}); err != nil {
-		t.Fatalf("quick without pair rejected: %v", err)
-	}
-
-	// Unrelated constructed save under stock quick+pair is not
-	// blocked by the residue (no relay fields submitted).
-	s = stock(t, map[string]string{"TUNNEL_MODE": "quick"},
-		"TUNNEL_MODE=quick\n"+pairBody)
-	if _, err := s.adminSave("secret", url.Values{
-		"NOTIFY_NAME": {"mouse-1"},
-	}); err != nil {
-		t.Fatalf("unrelated save blocked by stock quick+pair: %v", err)
-	}
-	if s.relayConsoleOwned() {
-		t.Fatal("unrelated save took relay ownership")
+		t.Fatal("pair tunnel not requested")
 	}
 }
 

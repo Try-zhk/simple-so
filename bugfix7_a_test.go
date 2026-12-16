@@ -254,16 +254,15 @@ func TestBugfix7TunnelModeOnlyTakesOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := bugfix2SettingsPlain(t, s, "")
-	if !strings.Contains(plain, "RELAY_CONSOLE=1") ||
-		!strings.Contains(plain, "TUNNEL_MODE=off") {
-		t.Fatalf("mode-only save did not take ownership:\n%s", plain)
+	if strings.Contains(plain, "TUNNEL_MODE=") {
+		t.Fatalf("retired mode persisted:\n%s", plain)
 	}
 	if err := s.persistAdminSettings(map[string]string{"SIM_LEVEL": "quiet"}); err != nil {
 		t.Fatal(err)
 	}
 	plain = bugfix2SettingsPlain(t, s, "")
-	if !strings.Contains(plain, "TUNNEL_MODE=off") {
-		t.Fatalf("unrelated save stripped console mode:\n%s", plain)
+	if strings.Contains(plain, "TUNNEL_MODE=") {
+		t.Fatalf("retired mode resurfaced:\n%s", plain)
 	}
 	// Simple logic: saved mode=off is stock config, ignored;
 	// with no switch/pair the default quick tunnel runs.

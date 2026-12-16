@@ -127,15 +127,13 @@ func TestAdminDualDoorsAndSave(t *testing.T) {
 
 	// Operator door needs its own login scope: the /admin session
 	// (scope admin) must not open it. Unauthenticated, the door
-	// answers as the game's ordinary 404 page; only the heading
-	// links (quietly) to the login form.
+	// answers byte-identically to the game's ordinary 404 page.
 	resp = driftRespond(t, s, "GET", secret, "192.0.2.40:1",
 		map[string]string{"Cookie": cookie}, "")
 	if !strings.Contains(statusLine(resp), " 404 ") {
 		t.Fatalf("secret door unauthenticated = %q, want 404", statusLine(resp))
 	}
-	for _, want := range []string{"404 — page not found", "Back to Driftline",
-		`href="` + secret + `/login"`} {
+	for _, want := range []string{"404 — page not found", "Back to Driftline"} {
 		if !strings.Contains(resp, want) {
 			t.Errorf("secret door 404 missing %q", want)
 		}
@@ -145,15 +143,13 @@ func TestAdminDualDoorsAndSave(t *testing.T) {
 			t.Errorf("secret door 404 leaks %q", banned)
 		}
 	}
-	// No 404 differential: a same-length unknown path gets the
-	// identical answer modulo the path the requester sent.
-	unknown := "/" + strings.Repeat("x", len(secret)-1)
-	uresp := driftRespond(t, s, "GET", unknown, "192.0.2.40:1", nil, "")
-	if got, want := respBody(uresp),
-		strings.ReplaceAll(respBody(resp), secret, unknown); got != want {
+	// No 404 differential: any unknown path gets the identical
+	// body, byte for byte.
+	uresp := driftRespond(t, s, "GET", "/definitely-not-a-page", "192.0.2.40:1", nil, "")
+	if got, want := respBody(uresp), respBody(resp); got != want {
 		t.Errorf("404 differential:\nunknown %q\nsecret  %q", got, want)
 	}
-	// The heading link lands on the login form.
+	// The direct secret login path lands on the login form.
 	resp = driftRespond(t, s, "GET", secret+"/login", "192.0.2.40:1", nil, "")
 	if !strings.Contains(resp, "管理员登录") || !strings.Contains(resp, `action="`+secret+`/login"`) {
 		t.Fatalf("secret login page = %q", respBody(resp))

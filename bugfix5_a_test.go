@@ -429,7 +429,7 @@ func TestBugfix5PairClearExplicitOffNoPin(t *testing.T) {
 		"TUNNEL_SECRET":        {"fixed-token-123"},
 		"TUNNEL_SECRET__clear": {"1"},
 		"PUBLIC_HOST":          {"fixed.example.com"},
-		"TUNNEL_MODE":          {"off"},
+		"TUNNEL_ENABLE":        {"0"},
 	}); err != nil {
 		t.Fatal(err)
 	}
