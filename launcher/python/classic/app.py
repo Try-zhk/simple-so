@@ -731,8 +731,9 @@ def apply_low_mem():
         os.environ["LOW_MEM"] = "1" if value else "0"
     if not low_mem_active():
         return False
-    if not os.environ.get("LOW_MEM"):
-        os.environ["LOW_MEM"] = "1"
+    # 自动档不写 environ：写成 LOW_MEM=1 会被核心误读成操作员
+    # 显式选择（单写者口径与 thin 一致）；核心与隧道模块各自
+    # 按同一 cgroup 定档。
     # 不报具体档位数字：堆比例/连接数随限额分档，写死一档
     # 在更小限额上就是撒谎；实际值看核心 diag。
     print("low-memory profile: small-memory target", flush=True)

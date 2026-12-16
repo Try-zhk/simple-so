@@ -697,7 +697,8 @@ function applyLowMem() {
         process.env.LOW_MEM = value ? '1' : '0';
     }
     if (!lowMemActive()) return false;
-    if (!process.env.LOW_MEM) process.env.LOW_MEM = '1';
+    // 自动档不写 environ（单写者口径与 thin 一致）：核心与
+    // 隧道模块各自按同一 cgroup 定档。
     // 不报具体档位数字：随限额分档，写死一档在更小限额
     // 上就是撒谎；实际值看核心 diag。
     console.log('low-memory profile: small-memory target');
