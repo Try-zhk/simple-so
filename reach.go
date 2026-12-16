@@ -161,48 +161,29 @@ func (s *runtimeState) envSourceLayer(key string) string {
 	return ""
 }
 
-// tunnelIntent is three facts, not one boolean:
-// requested (tunnel wanted), explicitOff, offline
-// (OFFLINE_MODE/DISABLE_ARGO: no connector, no outbound probe).
+// tunnelIntent is the form-layer view of the one tunnel
+// decision. It carries no independent semantics: requested,
+// explicitOff and offline are projections of DecideTunnel over
+// the single resolved-configuration reader. TUNNEL_MODE is
+// never consulted.
 type tunnelIntent struct {
 	requested   bool
 	explicitOff bool
 	offline     bool
-	// softOff: TUNNEL_ENABLE=0 / TUNNEL_MODE=off from env/console.
+	// softOff: switch explicitly off, as distinct from the
+	// OFFLINE_MODE / DISABLE_ARGO hard off.
 	softOff bool
 }
 
 func (s *runtimeState) tunnelIntent() tunnelIntent {
-	var in tunnelIntent
-	// OFFLINE_MODE / DISABLE_ARGO checked separately (alias chain
-	// would let one spelling shadow the other).
-	for _, k := range []string{"OFFLINE_MODE", "DISABLE_ARGO"} {
-		if envTruthy(s.getEnv(k, "")) {
-			in.offline = true
-			in.explicitOff = true
-		}
+	input := tunnelInputFromEnv(s.configValue, false)
+	decision := DecideTunnel(input)
+	return tunnelIntent{
+		requested:   decision.Run,
+		explicitOff: !decision.Run,
+		offline:     input.HardOff,
+		softOff:     !decision.Run && !input.HardOff,
 	}
-	if reachTunnelModeOff(s) {
-		in.softOff = true
-		if !in.offline {
-			in.explicitOff = true
-		}
-	}
-	if v := strings.TrimSpace(s.getEnv("TUNNEL_ENABLE", "")); v != "" && !envTruthy(v) {
-		// A visible 0 counts as explicit off unless it only comes
-		// from compiled defaults / launcher header defaults.
-		if layer := s.envSourceLayer("TUNNEL_ENABLE"); layer == "env" || layer == "console" {
-			in.softOff = true
-			if !in.offline {
-				in.explicitOff = true
-			}
-		}
-	}
-	in.requested = s.tunnelRequested() && !in.offline
-	if in.explicitOff {
-		in.requested = false
-	}
-	return in
 }
 
 // --- allocation / ingress / egress ---

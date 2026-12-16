@@ -14,13 +14,6 @@ func reachWSPaths(s *runtimeState) []string {
 }
 func reachSubEndpoint(s *runtimeState) bool { return true }
 
-// reachTunnelModeOff: simple logic (2026-12-16) -- a stock
-// TUNNEL_MODE=off no longer overrides the tunnel switch;
-// only OFFLINE/DISABLE_ARGO hard-off and the switch decide.
-func reachTunnelModeOff(s *runtimeState) bool {
-	// Simple logic: TUNNEL_MODE no longer decides; tunnel switch does.
-	return false
-}
 func reachWSLabel(s *runtimeState) string { return "VMess-WS" }
 func reachPublishWord(s *runtimeState) string {
 	return "订阅公布"

@@ -109,7 +109,7 @@ def check_jobs_parse(name):
 
 CASES = [
     # 路径, 应该触发的 workflow（{'main.yml', 'launcher.yml'} 的子集）
-    ("core.go", {"main.yml"}),
+    ("envresolve.go", {"main.yml"}),
     ("retire.go", {"main.yml"}),
     ("go.mod", {"main.yml"}),
     ("tunnelwrap/main.go", {"main.yml"}),

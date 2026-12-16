@@ -140,7 +140,7 @@ func TestConsolePlainWording(t *testing.T) {
 			// does not own; its own literal is just the level
 			// bracket. Call sites carry the wording.
 			if strings.HasPrefix(stmt, "logf(") &&
-				file == "core.go" &&
+				file == "state.go" &&
 				strings.Contains(stmt, "consoleLogPush") {
 				continue
 			}

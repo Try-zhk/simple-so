@@ -54,19 +54,20 @@ func TestTunnelCheckboxOff(t *testing.T) {
 	}
 }
 
-// A build with no tunnel settings at all must default to off: this is the whole
-// point of making it opt-in, and it is the case a plain push build hits.
-func TestTunnelDefaultsOff(t *testing.T) {
+// A build with no tunnel settings at all defaults to the
+// three-node form: switch unset runs a quick tunnel. Only an
+// explicit switch-off or OFFLINE/DISABLE_ARGO hard-off stops it.
+func TestTunnelDefaultsOnQuick(t *testing.T) {
 	clearEnv(t)
 	compileDefaults(t, map[string]string{})
 	s := &runtimeState{}
-	if s.tunnelRequested() {
-		t.Fatalf("an unconfigured build enabled the tunnel")
+	d := s.tunnelDecision()
+	if !d.Run || d.Mode != TunnelQuick {
+		t.Fatalf("unconfigured decision = %+v, want run/quick", d)
 	}
 }
 
-// A fixed tunnel needs a token; a token is meaningless without the tunnel, so
-// its presence implies the request.
+// A token alone is a half pair: quick tunnel, never a refusal.
 func TestTunnelFixedCredentialsImplyOn(t *testing.T) {
 	clearEnv(t)
 	compileDefaults(t, map[string]string{"TUNNEL_SECRET": "eyJhIjoiabc"})
@@ -124,10 +125,10 @@ func TestDisableArgoIsTheInverse(t *testing.T) {
 	}
 
 	clearEnv(t)
-	compileDefaults(t, map[string]string{})
+	compileDefaults(t, map[string]string{"TUNNEL_ENABLE": "0"})
 	s = &runtimeState{}
 	s.disableArgo = !s.tunnelRequested()
 	if !s.disableArgo {
-		t.Fatalf("no tunnel requested but disableArgo is false")
+		t.Fatalf("explicit switch-off but disableArgo is false")
 	}
 }

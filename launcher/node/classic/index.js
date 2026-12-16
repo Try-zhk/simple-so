@@ -558,36 +558,21 @@ function tunnelHardOff() {
         (name) => truthy(built[name]));
 }
 
-// TUNNEL_MODE=off（软显式关）：初始决策不起；watcher 是否执行
-// 开启由核心决定（控制台只CF档可压软关起面板入口）。
-function tunnelModeOff() {
-    if (['off', 'none', 'disabled'].includes(
-            (env('TUNNEL_MODE') || '').toLowerCase())) return true;
-    return ['off', 'none', 'disabled'].includes(
-        (settings().TUNNEL_MODE || '').toLowerCase());
-}
-
-// 这个部署是否要求开连接器。
+// 这个部署是否要求开连接器。简单逻辑：开关未设默认开
+// （临时隧道）；只有显式 TUNNEL_ENABLE 非真值或
+// OFFLINE/DISABLE_ARGO 硬关才关。TUNNEL_MODE 存量值
+// 完全忽略，凭据成对与否只决定固定/临时。
 function tunnelRequested() {
-    if (tunnelHardOff() || tunnelModeOff()) {
-        return false;
-    }
-    const flag = (env('TUNNEL_ENABLE') || '').toLowerCase();
+    if (tunnelHardOff()) return false;
+    const flag = (env('TUNNEL_ENABLE') || '').trim().toLowerCase();
     if (flag) return truthy(flag);
-    for (const name of ['TUNNEL_SECRET', 'ARGO_AUTH', 'TUNNEL_TOKEN',
-            'PUBLIC_HOST', 'ARGO_DOMAIN']) {
-        if (env(name)) return true;
-    }
-    // 构建自带的默认值，放在密封配置文件里。
     const built = settings();
-    if (truthy(built.OFFLINE_MODE)) {
+    if (truthy(built.OFFLINE_MODE) || truthy(built.DISABLE_ARGO)) {
         return false;
     }
-    const bflag = (built.TUNNEL_ENABLE || '').toLowerCase();
+    const bflag = String(built.TUNNEL_ENABLE || '').trim().toLowerCase();
     if (bflag) return truthy(bflag);
-    // 存量别名凭据对（无控制台标记）与核心同口径认。
-    return ['TUNNEL_SECRET', 'ARGO_AUTH', 'TUNNEL_TOKEN']
-        .some((n) => !!built[n]);
+    return true;
 }
 
 // 低内存专用档的上界。和 core.go 的 lowMemCeiling、app.py 的同名常量一致：
@@ -695,7 +680,7 @@ function lowMemActive() {
 
 // 操作员是否在环境变量里明确要隧道（不含密封配置里的构建默认值）。
 function tunnelForcedByEnv() {
-    if (tunnelHardOff() || tunnelModeOff()) return false;
+    if (tunnelHardOff()) return false;
     const panel = (n) => (HEADER_WRITTEN[n] && HEADER_WRITTEN[n] === env(n))
         ? '' : env(n);
     const flag = (panel('TUNNEL_ENABLE') || '').toLowerCase();
@@ -756,7 +741,7 @@ function noEgressHard() {
 
 // 是否完全跳过连接器模块。
 function noEgress() {
-    if (noEgressHard() || tunnelModeOff()) return true;
+    if (noEgressHard()) return true;
     // 低内存档默认不拉 17 MB 的隧道模块：解压后的镜像常驻在 GOMEMLIMIT 之外，
     // 小内存里没有它的位置。环境变量明确要时照旧拉。
     if (lowMemActive() && !tunnelForcedByEnv()) return true;
@@ -2924,7 +2909,7 @@ async function main() {
 module.exports = {
     main, unseal, moduleKey,
     // 导出连接器判断，这样不用启动服务就能检查。
-    tunnelRequested, noEgress, applyDefaults, settings, tunnelHardOff, tunnelModeOff,
+    tunnelRequested, noEgress, applyDefaults, settings, tunnelHardOff,
     // fetchSettings / ensure 也导出：模块下载的 sha256 校验、密封配置的
     // 校验，都要能在不启动服务的情况下测到（见 tests/test_m6.js）。
     fetchSettings, ensure,

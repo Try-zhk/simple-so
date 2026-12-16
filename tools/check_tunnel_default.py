@@ -56,7 +56,7 @@ def set_file(*, enable="", secret="", host="", offline=""):
 
 # (label, file constants, env, want_tunnel, want_no_egress)
 CASES = [
-    ("nothing set anywhere", {}, {}, False, True),
+    ("nothing set anywhere (default on)", {}, {}, True, False),
     ("file: TUNNEL_ENABLE=1", {"enable": "1"}, {}, True, False),
     ("file: TUNNEL_SECRET", {"secret": "tok"}, {}, True, False),
     ("file: PUBLIC_HOST", {"host": "a.example"}, {}, True, False),
@@ -68,10 +68,10 @@ CASES = [
     # LINK_MODE 已经删掉了。它还留在环境里的时候必须完全不起作用：
     # 设成 off 也不能压掉 TUNNEL_ENABLE=1，否则一个老部署升级后隧道会莫名消失。
     ("LINK_MODE=off 被忽略", {"enable": "1"}, {"LINK_MODE": "off"}, True, False),
-    ("LINK_MODE=on 被忽略", {}, {"LINK_MODE": "on"}, False, True),
+    ("LINK_MODE=on 被忽略", {}, {"LINK_MODE": "on"}, True, False),
     # 硬显式关拼写全认：DISABLE_ARGO 与 OFFLINE_MODE 同权。
     ("env DISABLE_ARGO wins", {"enable": "1"}, {"DISABLE_ARGO": "1"}, False, True),
-    ("env TUNNEL_MODE=off wins", {"enable": "1"}, {"TUNNEL_MODE": "off"}, False, True),
+    ("env TUNNEL_MODE=off ignored", {"enable": "1"}, {"TUNNEL_MODE": "off"}, True, False),
     ("env TUNNEL_MODE=quick no veto", {"enable": "1"}, {"TUNNEL_MODE": "quick"}, True, False),
 ]
 
@@ -122,8 +122,8 @@ def main():
     gate = gate[:gate.index("\ndef ")]
     check("_no_egress_hard still checks _tunnel_hard_off",
           "_tunnel_hard_off()" in gate)
-    check("hard off covers DISABLE_ARGO",
-          '"DISABLE_ARGO"' in src and "_tunnel_mode_off" in src)
+    check("hard off covers DISABLE_ARGO, TUNNEL_MODE never decides",
+          '"DISABLE_ARGO"' in src and "_tunnel_mode_off" not in src)
 
     # 行为面：硬关任一拼写都须让 watcher 的门关上；PYKIT_NO_EGRESS
     # 只关 _no_egress_hard（超集的增量部分），无硬关时门须放行。

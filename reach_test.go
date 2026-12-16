@@ -175,8 +175,11 @@ func TestReachPanelOnlyGate(t *testing.T) {
 	}
 }
 
-// Connector counting seam: explicit off never starts; NODE_WS=on
-// starts once; default (no tunnel request) never starts.
+// Connector counting seam: explicit off wants no connector;
+// the default three-node form wants one, owned by the
+// launcher/thin manager (core does not drive it via the hook
+// unless healing a dead verdict); NODE_WS=on is the same
+// requested connector, not a second core-driven start.
 func TestReachConnectorCounting(t *testing.T) {
 	s := adminTestState(t)
 	r := s.reach()
@@ -197,18 +200,20 @@ func TestReachConnectorCounting(t *testing.T) {
 	if starts != 0 {
 		t.Fatalf("explicit off started connector %d times", starts)
 	}
-	// Default: no tunnel request, connector stays off.
+	// Default: switch unset runs the tunnel (launcher-owned).
 	t.Setenv("TUNNEL_ENABLE", "")
-	s.applyForm(true)
-	if starts != 0 {
-		t.Fatalf("default started connector %d times", starts)
+	if f := s.applyForm(true); !f.wantConnector {
+		t.Fatalf("default form wants no connector: %+v", f)
 	}
-	// NODE_WS=on requests the tunnel: starts exactly once.
+	if starts != 0 {
+		t.Fatalf("default core-drove launcher-owned connector %d times", starts)
+	}
+	// NODE_WS=on is the same requested connector.
 	t.Setenv("NODE_WS", "on")
 	s.applyForm(true)
 	s.applyForm(true)
-	if starts != 1 {
-		t.Fatalf("ws-on starts = %d, want 1", starts)
+	if starts != 0 {
+		t.Fatalf("ws-on core-drove requested connector %d times", starts)
 	}
 	if f := s.currentForm(); f.role != roleNodePanel || !f.pubWS {
 		t.Fatalf("form after ws on: %+v", f)
@@ -366,8 +371,8 @@ func TestReachExplicitOffCore(t *testing.T) {
 	s2 := reachTestState(t)
 	t.Setenv("DISABLE_ARGO", "")
 	t.Setenv("TUNNEL_MODE", "off")
-	if reachTunnelModeOff(s2) {
-		t.Fatal("stock TUNNEL_MODE=off still recognised as soft off")
+	if !s2.tunnelRequested() {
+		t.Fatal("stock TUNNEL_MODE=off suppressed the default tunnel decision")
 	}
 	s2.applyRelayToggle(true, false)
 	s2.mu.RLock()
@@ -755,8 +760,8 @@ func TestReachTunnelModeIgnoredCoreMatrix(t *testing.T) {
 		"", "quick", "fixed", "bogus"} {
 		s := reachTestState(t)
 		t.Setenv("TUNNEL_MODE", v)
-		if reachTunnelModeOff(s) {
-			t.Fatalf("TUNNEL_MODE=%q still recognised as soft off", v)
+		if !s.tunnelRequested() {
+			t.Fatalf("TUNNEL_MODE=%q changed the tunnel decision", v)
 		}
 	}
 	// NODE_WS=on starts it under stock mode=off.

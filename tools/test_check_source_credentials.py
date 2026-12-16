@@ -296,14 +296,14 @@ class Hunt9CredentialsTest(unittest.TestCase):
             "'258EAFA5-E914-47DA-95CA-C5AB0DC85B11';\n"))
 
     def test_alias_table_reconciles_with_core(self):
-        # 扫描名表与 core.go envAliases 秘密项对账，防漂移。
+        # 扫描名表与 envresolve.go envAliases 秘密项对账，防漂移。
         import os
         import re
         from tools.check_source_credentials import (
             SECRET_ENV_NAMES)
         root = os.path.dirname(os.path.dirname(
             os.path.abspath(__file__)))
-        with open(os.path.join(root, "core.go"),
+        with open(os.path.join(root, "envresolve.go"),
                   encoding="utf-8") as fh:
             core = fh.read()
         block = re.search(r"var envAliases = map\[string\]"

@@ -53,7 +53,7 @@ function clearEnv() {
 
 // (label, env, wantTunnel, wantNoEgress)
 const CASES = [
-    ['nothing set (the default)', {}, false, true],
+    ['nothing set (default on)', {}, true, false],
     ['TUNNEL_ENABLE=1', { TUNNEL_ENABLE: '1' }, true, false],
     ['TUNNEL_ENABLE=0', { TUNNEL_ENABLE: '0' }, false, true],
     ['TUNNEL_SECRET set', { TUNNEL_SECRET: 'tok' }, true, false],
@@ -65,11 +65,11 @@ const CASES = [
     // 设成 off 也不能压掉 TUNNEL_ENABLE=1，否则一个老部署升级后隧道会莫名消失。
     ['LINK_MODE=off 被忽略',
         { LINK_MODE: 'off', TUNNEL_ENABLE: '1' }, true, false],
-    ['LINK_MODE=on 被忽略', { LINK_MODE: 'on' }, false, true],
+    ['LINK_MODE=on 被忽略', { LINK_MODE: 'on' }, true, false],
     ['DISABLE_ARGO wins over enable',
         { DISABLE_ARGO: '1', TUNNEL_ENABLE: '1' }, false, true],
-    ['TUNNEL_MODE=off wins over enable',
-        { TUNNEL_MODE: 'off', TUNNEL_ENABLE: '1' }, false, true],
+    ['TUNNEL_MODE=off ignored',
+        { TUNNEL_MODE: 'off', TUNNEL_ENABLE: '1' }, true, false],
     ['TUNNEL_MODE=quick no veto',
         { TUNNEL_MODE: 'quick', TUNNEL_ENABLE: '1' }, true, false],
 ];

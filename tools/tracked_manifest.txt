@@ -1,6 +1,6 @@
 # 入仓清单：快照必须带齐的全部文件。
 # 刷新: python3 tools/check_tracked_files.py --update
-# count: 487
+# count: 489
 .gitattributes
 .github/workflows/audit.yml
 .github/workflows/docs.yml
@@ -10,10 +10,12 @@
 DEPLOY.md
 DESIGN.md
 README.md
+abi.go
 abi_contract_test.go
 admin.go
 admin_login_http_test.go
 admin_test.go
+admission.go
 adv_blue2_test.go
 adv_blue3_test.go
 adv_blue4_test.go
@@ -70,10 +72,6 @@ bugfix8_g_test.go
 bugfix9_h2_test.go
 build.sh
 build_defaults.go
-configresolve/config.go
-configresolve/config_test.go
-configresolve/migrate.go
-configresolve/migrate_test.go
 connector_heal_test.go
 connector_supervisor.go
 connector_supervisor_test.go
@@ -82,10 +80,10 @@ console_page.go
 console_page_test.go
 console_plain_test.go
 console_text.go
-core.go
 core_test.go
 docs/abi-v1.md
 driftline_test.go
+engine.go
 engine_abi.go
 env_libc_linux.go
 env_libc_linux_test.go
@@ -93,7 +91,9 @@ env_libc_other.go
 env_libc_race_f12_test.go
 env_lock.go
 env_lock_linux_test.go
+envresolve.go
 fixpass_test.go
+frontend.go
 frontend_assets.go
 frontend_assets_test.go
 frontend_test.go
@@ -105,9 +105,12 @@ go.sum
 group09_game_face_test.go
 harden_ttl180_test.go
 harden_verify_test.go
+httphead.go
 hy2_brutal_test.go
+identity.go
 industrial.go
 industrial_test.go
+initconfig.go
 launcher/node/classic/index.js
 launcher/node/classic/package-lock.json
 launcher/node/classic/package.json
@@ -141,6 +144,7 @@ media_test.go
 merge_test.go
 mux.go
 mux_test.go
+muxcore.go
 net_plugin.go
 net_plugin_linux.go
 net_plugin_other.go
@@ -149,28 +153,22 @@ net_verify.go
 net_verify_test.go
 new1_test.go
 night_batch1_test.go
+notify.go
 notify_gate.go
 notifygate/honeypot.go
 notifygate/honeypot_test.go
 notifygate/notifygate.go
 notifygate/notifygate_test.go
-observability/observability.go
-observability/observability_test.go
 pack.sh
 packfix_phase2_test.go
 packfix_phase3_test.go
 panel_audit_fix_test.go
-panelsession/panelsession_test.go
-panelsession/save.go
-panelsession/session.go
 parity_test.go
 perf_bench_test.go
 persist_simple.go
 persist_simple_test.go
 presence_ws.go
 presence_ws_test.go
-publishstate/publish.go
-publishstate/publish_test.go
 ratelimit_loopback_test.go
 reach.go
 reach_admin.go
@@ -178,6 +176,7 @@ reach_h3_pin_test.go
 reach_hooks.go
 reach_test.go
 registry.go
+relayws.go
 replay_pair_test.go
 retire.go
 retire_live_test.go
@@ -198,12 +197,14 @@ site_test.go
 site_time.go
 slot_health.go
 spectate.go
+state.go
 state_align_test.go
 state_seal.go
 state_seal_fetched_test.go
 state_seal_test.go
 stealth_linux.go
 stealth_other.go
+subscription.go
 tempdir_test.go
 tg_defaults.go
 tg_honeypot_spam_test.go
@@ -461,6 +462,7 @@ traffic.go
 traffic_audit_fix_test.go
 traffic_ledger_guard_test.go
 traffic_test.go
+tune.go
 tunnel_decision.go
 tunnel_decision_test.go
 tunnel_fallback_test.go

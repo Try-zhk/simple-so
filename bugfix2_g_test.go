@@ -430,7 +430,7 @@ func TestBugfix2GRelayDownstreamCapacityGate(t *testing.T) {
 }
 
 func TestBugfix2GRealStandMaterializesAssets(t *testing.T) {
-	src, err := os.ReadFile("core.go")
+	src, err := os.ReadFile("abi.go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,11 @@ func TestBugfix2GRealStandMaterializesAssets(t *testing.T) {
 		t.Fatal("materializeArenaAssets must run before the realStand branch so both shapes materialize")
 	}
 	// And the relay splice must not count through the presence pair.
-	if strings.Contains(string(src), "st.socketJoined()") {
+	relaySrc, err := os.ReadFile("relayws.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(relaySrc), "st.socketJoined()") {
 		t.Fatal("copyRelayDownstream still counts via socketJoined")
 	}
 }

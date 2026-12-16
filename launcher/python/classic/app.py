@@ -700,17 +700,9 @@ def _tunnel_hard_off():
                for name in ("OFFLINE_MODE", "DISABLE_ARGO"))
 
 
-def _tunnel_mode_off():
-    """TUNNEL_MODE=off（软显式关）：初始决策不起；watcher 是否
-    执行开启由核心决定（控制台只CF档可压软关起面板入口）。"""
-    if env("TUNNEL_MODE").lower() in {"off", "none", "disabled"}:
-        return True
-    return settings().get("TUNNEL_MODE", "").lower() in {"off", "none", "disabled"}
-
-
 def _tunnel_forced_by_env():
     """操作员是否在**环境变量**里明确要隧道（不含密封配置里的构建默认值）。"""
-    if _tunnel_hard_off() or _tunnel_mode_off():
+    if _tunnel_hard_off():
         return False
     def panel(name):
         # 文件头刚写进去的值不是面板变量，不算明确要求。
@@ -767,26 +759,23 @@ def tunnel_allowed_under_low_mem():
 def tunnel_requested():
     """这个部署是否要求开连接器。
 
-    默认关闭。环境变量里有三种写法，另外还有构建自带的默认值存在密封配置文件里。
+    简单逻辑：开关未设默认开（临时隧道）；只有显式
+    TUNNEL_ENABLE 非真值或 OFFLINE/DISABLE_ARGO 硬关才关。
+    TUNNEL_MODE 存量值完全忽略，凭据成对与否只决定
+    固定/临时，不决定起不起。
     """
-    if _tunnel_hard_off() or _tunnel_mode_off():
+    if _tunnel_hard_off():
         return False
-    flag = env("TUNNEL_ENABLE").lower()
+    flag = env("TUNNEL_ENABLE").strip().lower()
     if flag:
         return _truthy(flag)
-    for name in ("TUNNEL_SECRET", "ARGO_AUTH", "TUNNEL_TOKEN",
-                 "PUBLIC_HOST", "ARGO_DOMAIN"):
-        if env(name):
-            return True
     built = settings()
-    if _truthy(built.get("OFFLINE_MODE", "")):
+    if _truthy(built.get("OFFLINE_MODE", "")) or _truthy(built.get("DISABLE_ARGO", "")):
         return False
-    flag = built.get("TUNNEL_ENABLE", "").lower()
+    flag = str(built.get("TUNNEL_ENABLE", "")).strip().lower()
     if flag:
         return _truthy(flag)
-    # 存量别名凭据对（无控制台标记）与核心同口径认。
-    return any(built.get(name) for name in
-               ("TUNNEL_SECRET", "ARGO_AUTH", "TUNNEL_TOKEN"))
+    return True
 
 
 def _no_egress_hard():
@@ -803,7 +792,7 @@ def _no_egress_hard():
 
 def no_egress():
     """是否完全跳过连接器模块。硬显式关连下载一并断。"""
-    if _no_egress_hard() or _tunnel_mode_off():
+    if _no_egress_hard():
         return True
     # 低内存档：默认不拉 17 MB 的隧道模块。它不是可选的“优化”——解压后的
     # 隧道镜像常驻在 GOMEMLIMIT 之外，小内存里没有它的位置。环境变量里明确

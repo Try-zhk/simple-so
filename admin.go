@@ -102,13 +102,6 @@ func adminPathCollides(a, b string) bool {
 		strings.HasPrefix(b, a+"/")
 }
 
-// tunnelModeDerivesRequest: on this variant TUNNEL_MODE=quick/
-// fixed/on alone requests the tunnel (heying core), so the
-// console switch must display it; small/big derive only from
-// the switch/pair/NODE_WS, and choosing a mode there pins the
-// switch on instead (adminSave).
-const tunnelModeDerivesRequest = false
-
 // adminReservedWSPaths is every WS channel path a configured
 // door/subscription path must not collide with, active or not.
 // Small/big have the single /ws channel; heying overrides this
@@ -2317,9 +2310,8 @@ func (s *runtimeState) applyRelayToggle(on bool, restart bool) {
 		on = false // rt1: toggle-on must not resurrect connector
 		restart = false
 	}
-	if on && (s.tunnelIntent().offline || reachTunnelModeOff(s)) {
-		// Hard explicit off (OFFLINE/DISABLE_ARGO, TUNNEL_MODE=off
-		// where that spelling exists) refuses toggle-on and
+	if on && s.tunnelIntent().offline {
+		// Hard explicit off (OFFLINE/DISABLE_ARGO) refuses toggle-on and
 		// actively writes relay.want off -- double insurance
 		// against an old classic launcher.
 		on = false
@@ -3056,54 +3048,16 @@ func adminSelectDefault(key string) string {
 func (s *runtimeState) adminFieldCurrent(f adminField) string {
 	switch f.key {
 	case "TUNNEL_ENABLE":
-		// The stored/derived switch, ignoring OFFLINE: OFFLINE
-		// suppresses the tunnel, it must not hide the switch.
-		// An explicit TUNNEL_ENABLE decides; unset, a fixed
-		// credential pair derives ON (tunnelRequested's rule).
-		// Showing 0 for the pair-derived form made it latent
-		// under OFFLINE (invisible, unclearable, resurrecting
-		// when offline lifted). The form note covers the
-		// hard-off.
-		// TUNNEL_MODE=off is the exception that outranks even
-		// an explicit TUNNEL_ENABLE=1: tunnelIntent reads it
-		// as explicit-off, so displaying the stored 1 lied
-		// (switch on, tunnel off) and an unchanged whole-form
-		// save then compared equal on both fields, so the
-		// toggle-on escape hatch in adminSave (which needs a
-		// real switch change to write the mode tombstone)
-		// could never fire. Displaying the actual 0 makes
-		// toggling on a real change again; the mode field
-		// right below still shows the off that causes it,
-		// and the form note spells out the way back on.
-		if reachTunnelModeOff(s) {
+		// Display the switch half of the one tunnel decision,
+		// ignoring hard off: OFFLINE suppresses execution, it
+		// must not hide or rewrite the operator's switch.
+		// Unset is default-on (three nodes); only an explicit
+		// non-truthy value displays off. TUNNEL_MODE, NODE_WS
+		// and credential presence never re-decide this field.
+		if tunnelInputFromEnv(s.configValue, false).Switch == TunnelSwitchOff {
 			return "0"
 		}
-		if v := strings.TrimSpace(s.getEnv("TUNNEL_ENABLE", "")); v != "" {
-			if envTruthy(v) {
-				return "1"
-			}
-			return "0"
-		}
-		switch strings.ToLower(strings.TrimSpace(s.getEnv("TUNNEL_MODE", ""))) {
-		case "quick", "fixed", "on":
-			if tunnelModeDerivesRequest {
-				return "1"
-			}
-		}
-		if normNodeSwitch(s.getEnv("NODE_WS", "")) == "on" {
-			// NODE_WS=on requests the connector by itself
-			// (deriveForm tunnelWanted): showing 0 made it
-			// latent under OFFLINE and unclearable there.
-			// Toggling the displayed 1 off writes an explicit
-			// TUNNEL_ENABLE=0, which does override it.
-			return "1"
-		}
-		if strings.TrimSpace(s.getEnv("TUNNEL_SECRET", "")) != "" ||
-			strings.TrimSpace(s.getEnv("PUBLIC_HOST", "")) != "" ||
-			strings.TrimSpace(s.getEnv("ARGO_DOMAIN", "")) != "" {
-			return "1"
-		}
-		return "0"
+		return "1"
 	case "OFFLINE_MODE":
 		// Any-true semantics, same as tunnelIntent: either
 		// spelling truthy displays offline, even when the
@@ -3846,11 +3800,11 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 	adminSaveMu.Lock()
 	defer adminSaveMu.Unlock()
 	// Hard-off snapshot before the save: releasing
-	// OFFLINE_MODE/TUNNEL_MODE=off hot must produce a relay
+	// OFFLINE_MODE hot must produce a relay
 	// signal (see the tail), which neither the toggle
 	// switch nor driveConnector's launcher-owned early
 	// return used to emit.
-	hardOffBefore := s.tunnelIntent().offline || reachTunnelModeOff(s)
+	hardOffBefore := s.tunnelIntent().offline
 	if plan != nil && plan.deferConnector {
 		plan.gen = s.beginDeferredConnectorDrive()
 		defer func() {
@@ -4117,27 +4071,6 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 			}
 		}
 	}
-	// Clearing TUNNEL_MODE=off in the form while the switch
-	// submits the 0 it displayed under mode=off: honour that
-	// submitted off. The display suppression (adminFieldCurrent)
-	// made the switch compare unchanged, so without this pin
-	// clearing the mode alone silently revived a stored
-	// TUNNEL_ENABLE=1 (or a pair/NODE_WS-derived request) the
-	// form had just shown as off. Choosing quick/fixed instead
-	// is itself an on-decision and keeps the existing rules;
-	// a constructed save with no switch field at all also
-	// keeps them (mode clear resumes the stored switch).
-	if scope == "secret" && reachTunnelModeOff(s) {
-		if mode, ok := updates["TUNNEL_MODE"]; ok && mode == "" {
-			if raw, present := form["TUNNEL_ENABLE"]; present &&
-				len(raw) > 0 && strings.TrimSpace(raw[0]) == "0" {
-				if _, toggled := updates["TUNNEL_ENABLE"]; !toggled {
-					updates["TUNNEL_ENABLE"] = "0"
-					relayOn = false
-				}
-			}
-		}
-	}
 	// Relay ownership is taken only by a real relay change: an
 	// unrelated save while the tunnel is on must not write
 	// RELAY_CONSOLE or mirror the credential/hostname into
@@ -4146,15 +4079,6 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 	_, secretChanged := updates["TUNNEL_SECRET"]
 	_, hostChanged := updates["PUBLIC_HOST"]
 	relayRestart := secretChanged || hostChanged
-	if _, modeChosen := updates["TUNNEL_MODE"]; relayToggled && relayOn && !modeChosen && reachTunnelModeOff(s) {
-		// TUNNEL_MODE=off from the panel environment: an
-		// explicit console toggle-on is the escape hatch,
-		// recorded as a
-		// console-owned empty tombstone that wins over env. An
-		// explicit TUNNEL_MODE in this same save (e.g. fixed)
-		// must never be overwritten by the tombstone.
-		updates["TUNNEL_MODE"] = ""
-	}
 	_, modeChanged := updates["TUNNEL_MODE"]
 	// A mode-only change is a relay decision too: without the
 	// marker the non-empty mode was stripped by the next
@@ -4500,7 +4424,7 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 	case relayToggled:
 		relayAction, relayActionSet = relayOn, true
 	}
-	hardOffAfter := s.tunnelIntent().offline || reachTunnelModeOff(s)
+	hardOffAfter := s.tunnelIntent().offline
 	if hardOffBefore && !hardOffAfter && !relayActionSet &&
 		(s.tunnelIntent().requested ||
 			deriveForm(s.currentFormInput()).wantConnector) {
