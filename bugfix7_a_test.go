@@ -256,7 +256,7 @@ func TestBugfix7TunnelModeOnlyTakesOwnership(t *testing.T) {
 	if err := s.persistAdminSettings(map[string]string{"SIM_LEVEL": "quiet"}); err != nil {
 		t.Fatal(err)
 	}
-	plain = bugfix2SettingsPlain(t, s, "")
+	plain := bugfix2SettingsPlain(t, s, "")
 	if strings.Contains(plain, "TUNNEL_MODE=") {
 		t.Fatalf("retired mode resurfaced:\n%s", plain)
 	}
