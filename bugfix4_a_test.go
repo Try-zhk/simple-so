@@ -100,8 +100,8 @@ func TestBugfix4StockModeOfflineClearable(t *testing.T) {
 	for _, f := range adminFields("secret") {
 		keys[f.key] = true
 	}
-	if !keys["TUNNEL_MODE"] || !keys["OFFLINE_MODE"] {
-		t.Fatalf("console fields missing TUNNEL_MODE/OFFLINE_MODE: %v", keys)
+	if keys["TUNNEL_MODE"] || !keys["OFFLINE_MODE"] {
+		t.Fatalf("console fields: TUNNEL_MODE must be gone, OFFLINE_MODE present: %v", keys)
 	}
 	for _, k := range []string{"TUNNEL_MODE", "OFFLINE_MODE", "DISABLE_ARGO",
 		"TUNNEL_ENABLE", "TUNNEL_SECRET", "PUBLIC_HOST"} {
@@ -267,8 +267,8 @@ func TestBugfix4FixedModePairClearDowngrades(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("fixed pair-clear rejected instead of downgrading: %v", err)
 	}
-	if got := s.getEnv("TUNNEL_MODE", ""); got != "quick" {
-		t.Fatalf("TUNNEL_MODE = %q, want quick after pair clear", got)
+	if got := s.getEnv("TUNNEL_MODE", ""); got == "fixed" {
+		t.Fatalf("stock TUNNEL_MODE=fixed survived pair clear: %q", got)
 	}
 	if !s.tunnelRequested() {
 		t.Fatal("downgraded quick tunnel not requested")

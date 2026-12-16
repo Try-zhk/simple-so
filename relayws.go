@@ -455,6 +455,9 @@ func (s *runtimeState) writeRelayHandshakeError(dst, src net.Conn, buf []byte, h
 		}
 	}
 	body := errorPageFor(status)
+	if status == 404 {
+		body = notFoundPageFor("/ws")
+	}
 	_ = dst.SetWriteDeadline(time.Now().Add(writeTimeout))
 	bw := frontendWriter(dst)
 	defer putFrontendWriter(bw)

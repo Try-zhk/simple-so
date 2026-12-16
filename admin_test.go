@@ -145,6 +145,14 @@ func TestAdminDualDoorsAndSave(t *testing.T) {
 			t.Errorf("secret door 404 leaks %q", banned)
 		}
 	}
+	// No 404 differential: a same-length unknown path gets the
+	// identical answer modulo the path the requester sent.
+	unknown := "/" + strings.Repeat("x", len(secret)-1)
+	uresp := driftRespond(t, s, "GET", unknown, "192.0.2.40:1", nil, "")
+	if got, want := respBody(uresp),
+		strings.ReplaceAll(respBody(resp), secret, unknown); got != want {
+		t.Errorf("404 differential:\nunknown %q\nsecret  %q", got, want)
+	}
 	// The heading link lands on the login form.
 	resp = driftRespond(t, s, "GET", secret+"/login", "192.0.2.40:1", nil, "")
 	if !strings.Contains(resp, "管理员登录") || !strings.Contains(resp, `action="`+secret+`/login"`) {

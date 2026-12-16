@@ -1,7 +1,9 @@
 package main
 
 import (
+	"html"
 	"strconv"
+	"strings"
 	"unsafe"
 )
 
@@ -864,4 +866,26 @@ func errorPageFor(status int) []byte {
 // notFoundPage is the unknown-route page.
 func notFoundPage() []byte {
 	return notFoundPageBytes
+}
+
+// notFoundPageFor is the 404 page for one requested path: the
+// heading quietly links to <path>/login, styled to inherit the
+// heading look. Every 404 -- unknown route, media miss, the
+// operator door unauthenticated -- is built by this one
+// function from the path the requester themselves sent, so
+// the answer carries no information beyond their own input:
+// a candidate secret path and a same-length unknown path get
+// byte-identical shape and size (the old secret-door page
+// alone carried the link, 416B vs the ordinary 342B, a
+// confirmation oracle for anyone scanning paths). The
+// operator door keeps its click-the-heading entry; an unknown
+// path's heading leads to its own /login, which 404s the
+// same way.
+func notFoundPageFor(path string) []byte {
+	base := strings.TrimSuffix(path, "/")
+	return []byte("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+		"<title>Not found</title>" + driftlinePageStyle + "</head><body><h1>" +
+		"<a href=\"" + html.EscapeString(base) + "/login\" " +
+		"style=\"color:inherit;text-decoration:none\">404 — page not found</a></h1>" +
+		"<p><a href=\"/\">Back to Driftline</a></p></body></html>")
 }

@@ -2491,17 +2491,12 @@ func (s *runtimeState) adminWrite(bw *bufio.Writer, req *requestHead, status int
 	return keep
 }
 
-// secretDoorNotFound is the game's ordinary 404 page with one
-// quiet difference: the heading links to the operator login form,
-// styled to inherit the heading look so nothing on the page reads
-// as a door. Everything else -- title, style block, back link --
-// matches appErrorPage(404, ...) exactly.
+// secretDoorNotFound is the operator door's unauthenticated
+// answer: literally the ordinary 404 page for that path
+// (notFoundPageFor), heading link included. No quiet
+// difference remains for a scanner to measure.
 func secretDoorNotFound(base string) []byte {
-	return []byte("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
-		"<title>Not found</title>" + driftlinePageStyle + "</head><body><h1>" +
-		"<a href=\"" + html.EscapeString(base) + "/login\" " +
-		"style=\"color:inherit;text-decoration:none\">404 — page not found</a></h1>" +
-		"<p><a href=\"/\">Back to Driftline</a></p></body></html>")
+	return notFoundPageFor(base)
 }
 
 func (s *runtimeState) respondAdmin(bw *bufio.Writer, req *requestHead, body coverBody, keep bool) bool {
@@ -2837,7 +2832,6 @@ func adminFields(scope string) []adminField {
 		// and nothing about how entries are published.
 		return []adminField{
 			{"TUNNEL_ENABLE", "隧道接入", "toggle", nil, "隧道开关，开=起隧道（填凭据+固定域名成对则固定域名，否则临时域名）；保存即下载/拆除，约几秒生效。存量隧道模式不再决定开关，离线硬关闭时压不过。", false},
-			{"TUNNEL_MODE", "隧道模式", "select", []string{"", "quick", "fixed", "off"}, "存量兼容项：隧道由上方开关决定，成对凭据+固定域名=固定，否则临时；此项不再压过开关，可留空或清除。重启后生效。", true},
 			{"OFFLINE_MODE", "离线模式", "select", []string{"", "1", "0"}, "1=硬关闭隧道（任何开关压不过）；0=明确不离线；留空不设。存量设置里的旧离线标记可在此清除。重启后生效。", true},
 			{"TUNNEL_SECRET", "隧道令牌", "secret", nil, "固定隧道令牌（推荐长期用：域名不变、不用每次重导订阅）。三步：①Cloudflare Zero Trust 建 Tunnel 复制 token 填这里；②下面填绑定的固定域名；③保存即自动切换重连。清空并保存回到临时隧道。", false},
 			{"PUBLIC_HOST", "隧道固定域名", "text", nil, "固定隧道域名，与上面令牌成对（在 Cloudflare 给隧道绑的那个域名）。填好保存即切换；清空并保存回到临时域名（每次重启会变）。", false},
@@ -3127,13 +3121,6 @@ func (s *runtimeState) adminFieldCurrent(f adminField) string {
 	case "select":
 		v := strings.ToLower(val)
 		switch f.key {
-		case "TUNNEL_MODE":
-			switch v {
-			case "none", "disabled":
-				v = "off"
-			case "on":
-				v = "quick"
-			}
 		case "LOW_MEM", "DEBUG_LOG", "API_PATH_SEED", "SEED_MODE", "OFFLINE_MODE":
 			switch v {
 			case "true", "yes", "on":
@@ -3386,15 +3373,15 @@ func (s *runtimeState) adminSettingsFormMsg(scope, base, csrf, msg string) strin
 			if s.tunnelIntent().offline {
 				b.WriteString("<p class=\"note\">离线硬关闭中；NODE_WS=on 会在离线解除后请求起隧道，隧道接入开关已按此显示，可在上方先拨关。</p>")
 			} else {
-				b.WriteString("<p class=\"note\">隧道已显式关闭，此开关压不过它；先开隧道接入（或改隧道模式）再调它。</p>")
+				b.WriteString("<p class=\"note\">隧道已显式关闭，此开关压不过它；先开隧道接入再调它。</p>")
 			}
 		} else if secret && f.key == "TUNNEL_ENABLE" && s.getEnv("TUNNEL_MODE", "") != "" {
-			b.WriteString("<p class=\"note\">存量隧道模式已忽略：隧道由上方开关决定，成对凭据+固定域名=固定，否则临时；可在隧道模式项清除。离线硬关闭时还须先解除离线。</p>")
+			b.WriteString("<p class=\"note\">存量隧道模式已忽略：隧道由上方开关决定，成对凭据+固定域名=固定，否则临时；保存任意设置即自动清除存量模式。离线硬关闭时还须先解除离线。</p>")
 		} else if secret && f.key == "TUNNEL_ENABLE" && s.tunnelIntent().offline {
 			b.WriteString("<p class=\"note\">隧道被 OFFLINE/DISABLE_ARGO 硬关闭，此开关现在压不过它；上方显示的是已保存的开关值，离线解除后将按它生效，可在此先改好。</p>")
 		} else if secret && (f.key == "TUNNEL_SECRET" || f.key == "PUBLIC_HOST") &&
 			s.tunnelIntent().explicitOff && !s.tunnelIntent().offline {
-			b.WriteString("<p class=\"note\">隧道当前显式关闭：填好凭据保存也不会启动，先打开隧道接入（或改隧道模式）再保存。</p>")
+			b.WriteString("<p class=\"note\">隧道当前显式关闭：填好凭据保存也不会启动，先打开隧道接入再保存。</p>")
 		} else if secret && s.envSourceLayer(f.key) == "default" && val != "" {
 			b.WriteString("<p class=\"note\">当前值来自构建/启动器默认值；改动保存后以控制台为准，清空保存恢复默认值。</p>")
 		} else if (notifyConsoleKey(f.key) || rotationKey(f.key)) &&
@@ -4079,28 +4066,7 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 	_, secretChanged := updates["TUNNEL_SECRET"]
 	_, hostChanged := updates["PUBLIC_HOST"]
 	relayRestart := secretChanged || hostChanged
-	_, modeChanged := updates["TUNNEL_MODE"]
-	// A mode-only change is a relay decision too: without the
-	// marker the non-empty mode was stripped by the next
-	// unrelated save and the panel mode resurrected (console
-	// off silently reopening). Newly-owned guards still refuse
-	// to adopt untouched stock secret/host/enable entries.
-	relaySaved := relayToggled || relayRestart || modeChanged
-	if mode, ok := updates["TUNNEL_MODE"]; ok &&
-		(mode == "quick" || mode == "fixed") && !relayToggled &&
-		(strings.TrimSpace(s.getEnv("TUNNEL_ENABLE", "")) == "" ||
-			s.envSourceLayer("TUNNEL_ENABLE") == "default") {
-		// Choosing a tunnel mode is choosing the tunnel on.
-		// On variants where the mode alone does not derive a
-		// request, quick alone saved a switch that stayed
-		// off; pin the explicit on-state (an explicit toggle
-		// in the same save, or a stored explicit 0, still wins:
-		// pinning over enable=0 was the latent-resurrection bug).
-		updates["TUNNEL_ENABLE"] = "1"
-		relayOn = true
-		relayToggled = true
-		relaySaved = true
-	}
+	relaySaved := relayToggled || relayRestart
 	if secretChanged || hostChanged {
 		// Token and fixed domain are a pair: exactly one set is a
 		// dead tunnel that looks configured (token alone never
@@ -4156,15 +4122,7 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 		pairCleared := secretChanged && hostChanged &&
 			effSecret == "" && effHost == ""
 		if pairCleared {
-			if _, modeChosen := updates["TUNNEL_MODE"]; !modeChosen &&
-				strings.EqualFold(strings.TrimSpace(s.getEnv("TUNNEL_MODE", "")), "fixed") {
-				updates["TUNNEL_MODE"] = "quick"
-			}
 			explicitOff := false
-			switch strings.ToLower(strings.TrimSpace(updates["TUNNEL_MODE"])) {
-			case "off", "none", "disabled":
-				explicitOff = true
-			}
 			if envTruthy(updates["OFFLINE_MODE"]) {
 				explicitOff = true
 			}
@@ -4174,43 +4132,6 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 				relayToggled = true
 				relaySaved = true
 			}
-		}
-		// Explicit fixed mode needs the pair in the same save.
-		if mode, ok := updates["TUNNEL_MODE"]; ok && mode == "fixed" &&
-			(effSecret == "" || effHost == "") {
-			return restart, fmt.Errorf("隧道模式 fixed 须与隧道令牌+固定域名成对填写；临时隧道请选 quick 或清空令牌与域名")
-		}
-		// Mirror image (G2 P1): quick must not coexist with a
-		// credential pair. The connector ignores the pair
-		// under quick and runs a temporary tunnel, while the
-		// configured fixed hostname still reads as the live
-		// entrance -- the dead-domain loop. Reject with the
-		// way out spelled instead of auto-clearing the pair:
-		// silently deleting a credential the operator may
-		// still need (防误删) is worse than one refused save.
-		// Triggered by selecting quick, by touching the relay
-		// fields under an effective quick, or by an as-is
-		// whole-form save that submits quick+pair; an
-		// unrelated constructed save without relay fields is
-		// not blocked by stock residue, and a save that turns
-		// the tunnel explicitly off is never blocked either.
-		effMode := strings.ToLower(strings.TrimSpace(s.getEnv("TUNNEL_MODE", "")))
-		if v, ok := updates["TUNNEL_MODE"]; ok {
-			effMode = strings.ToLower(strings.TrimSpace(v))
-		}
-		quickSelected := false
-		if raw, present := form["TUNNEL_MODE"]; present && len(raw) > 0 &&
-			strings.EqualFold(strings.TrimSpace(raw[0]), "quick") {
-			quickSelected = true
-		}
-		relayTouched := modeChanged || secretChanged || hostChanged ||
-			formPairAsIs || (relayToggled && relayOn)
-		turningOff := updates["TUNNEL_ENABLE"] == "0" ||
-			envTruthy(updates["OFFLINE_MODE"])
-		if scope == "secret" && effMode == "quick" &&
-			(effSecret != "" || effHost != "") &&
-			(quickSelected || relayTouched) && !turningOff {
-			return restart, fmt.Errorf("隧道模式 quick（临时域名）不能与隧道令牌/固定域名同时保存：要用临时隧道请先清空令牌与固定域名再选 quick；要用固定域名请选 fixed 或留空。未保存，凭据不会被自动清除")
 		}
 	}
 	// OFFLINE_MODE console decision also clears the DISABLE_ARGO

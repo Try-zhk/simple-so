@@ -1246,6 +1246,15 @@ func (s *runtimeState) writeError(bw *bufio.Writer, req *requestHead, status int
 		writeJSONError(bw, req, status, errorName(status), nil, keep)
 		return
 	}
+	if status == 404 {
+		// One 404 shape for every route, built from the
+		// requested path alone (see notFoundPageFor): the
+		// operator door unauthenticated must not differ
+		// from an unknown path of the same length.
+		_ = writeResponse(bw, req, status, htmlContent,
+			notFoundPageFor(req.path), nil, keep)
+		return
+	}
 	_ = writeResponse(bw, req, status, htmlContent,
 		errorPageFor(status), nil, keep)
 }
