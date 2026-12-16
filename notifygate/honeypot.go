@@ -152,7 +152,7 @@ func dispositionLine(d Disposition, persistFailed bool) string {
 	case DispRotated:
 		line = "🔐 已换锁，旧令牌宽限24小时，节点隧道照常，猫抓空啦"
 	case DispHoneypotOnly:
-		line = "🔐 蜜罐已换新，节点隧道照常（未设订阅令牌，未自动轮换）"
+		line = "🔐 诱饵令牌已换新，节点隧道照常（未设订阅令牌，未自动轮换）"
 	case DispAlreadyHandled:
 		line = "🔐 10分钟内已处置过，本次防抖合并，未重复换锁"
 	case DispMintFailed:
@@ -170,7 +170,7 @@ func dispositionLine(d Disposition, persistFailed bool) string {
 // number of earlier hits folded into this card (stale summary), 0 in
 // the normal first-hit case. The card never carries a secret value.
 func RenderHoneypotCard(d Disposition, persistFailed bool, suppressed int, id Identity, now time.Time) string {
-	s := "🐭💨 猫翻内存，鼠跑啦！\n" + cardHeader(id, now) + "\n" + dispositionLine(d, persistFailed)
+	s := "🔐 诱饵令牌被使用，已处置\n" + cardHeader(id, now) + "\n" + dispositionLine(d, persistFailed)
 	if suppressed > 0 {
 		s += "\n期间另命中 " + strconv.Itoa(suppressed) + " 次（已合并）"
 	}
@@ -180,7 +180,7 @@ func RenderHoneypotCard(d Disposition, persistFailed bool, suppressed int, id Id
 // RenderHoneypotSummary renders the end-of-window summary for hits
 // that were debounced away from individual alerts.
 func RenderHoneypotSummary(suppressed int, persistFailed bool, id Identity, now time.Time) string {
-	s := "🐭💨 蜜罐汇总\n" + cardHeader(id, now) +
+	s := "🔐 诱饵令牌命中汇总\n" + cardHeader(id, now) +
 		"\n防抖窗口内又命中 " + strconv.Itoa(suppressed) + " 次，已合并为本条；节点隧道照常"
 	if persistFailed {
 		s += "\n⚠️ 换锁未落盘，重启将回滚到旧值，请检查存储"

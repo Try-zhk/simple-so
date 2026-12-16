@@ -64,6 +64,7 @@
 Run: python3 tools/check_workflow_secrets.py
 自测: python3 -m unittest tools.test_check_workflow_secrets
 """
+import json
 import os
 import re
 import sys
@@ -707,6 +708,11 @@ def check_doc(name, doc):
     if not trig:
         fails.append("%s: 没有触发器" % name)
     for trigger in trig:
+        # schedule 只许 audit.yml（P2 夜间审计，gate_tiers.json）：
+        # 该文件无秘密/无发布 job 由本门其余白名单同判；
+        # 其余 workflow 带 schedule 仍拒。
+        if trigger == "schedule" and name == "audit.yml":
+            continue
         if trigger not in ALLOWED_TRIGGERS:
             fails.append("%s: 触发器 %s 不在白名单 %s（秘密上下文"
                          "跑外部代码/绕发布门）"
@@ -947,6 +953,23 @@ def check_doc(name, doc):
 # gate 里同跑一份，launcher workflow 红而 main 照发不可能；
 # 反之 launcher 闭包同表。shadow_ledger 不是 check_* 命名，
 # 单独按调用行查。
+def _p2_gates(root=ROOT):
+    """gate_tiers.json 的 P2 审计门集合（单源）。
+
+    P2 只在 audit.yml 夜间跑、不拦发布（check_gate_tiers.py
+    强制其不在发布闭包内）；发布闭包要求从同表扣除，
+    不再各维护一份。表读不到/坏了返回空集 = 全要求，
+    fail-closed。"""
+    try:
+        with open(os.path.join(root, "tools", "gate_tiers.json"),
+                  encoding="utf-8") as fh:
+            tiers = json.load(fh)
+        return {str(x) for x in tiers.get("P2") or []}
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+P2_GATES = _p2_gates()
 REQUIRED_GATE_CALLS = {
     "check_workflow_secrets.py", "ci_check_coverage.py",
     "check_source_credentials.py", "check_tracked_files.py",
@@ -957,7 +980,7 @@ REQUIRED_GATE_CALLS = {
     "check_node_probe.js", "check_no_backdate.py",
     "check_comments_zh.py", "check_launcher_key.py",
     "check_workflow_paths.py", "check_console_plain.py",
-}
+} - P2_GATES
 # gate 步 unittest 模块清单钉（hunt8 第14队 P3-2：掏空
 # unittest 步拓扑无感）。
 REQUIRED_UNITTEST_MODULES = {
@@ -1209,7 +1232,8 @@ def check_topology(docs, root=ROOT, patterns_by_file=None):
             fails.append("%s: 发布闭包内未真跑门禁 %s（跨 "
                          "workflow 红灯拦不住发布）"
                          % (name, sorted(missing)))
-        if "shadow_ledger.py" not in called:
+        if "shadow_ledger.py" not in P2_GATES \
+                and "shadow_ledger.py" not in called:
             fails.append("%s: 发布闭包内未真跑 shadow_ledger.py"
                          "（或被 ||/&& 链吞红）" % name)
         if name == "main.yml" and not any(

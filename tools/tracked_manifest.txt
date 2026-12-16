@@ -1,7 +1,8 @@
-# count: 445
 # 入仓清单：快照必须带齐的全部文件。
 # 刷新: python3 tools/check_tracked_files.py --update
+# count: 487
 .gitattributes
+.github/workflows/audit.yml
 .github/workflows/docs.yml
 .github/workflows/launcher.yml
 .github/workflows/main.yml
@@ -69,7 +70,13 @@ bugfix8_g_test.go
 bugfix9_h2_test.go
 build.sh
 build_defaults.go
+configresolve/config.go
+configresolve/config_test.go
+configresolve/migrate.go
+configresolve/migrate_test.go
 connector_heal_test.go
+connector_supervisor.go
+connector_supervisor_test.go
 console_apply_order_test.go
 console_page.go
 console_page_test.go
@@ -95,6 +102,7 @@ gallery_test.go
 gate_diag_lock_test.go
 go.mod
 go.sum
+group09_game_face_test.go
 harden_ttl180_test.go
 harden_verify_test.go
 hy2_brutal_test.go
@@ -126,9 +134,13 @@ lowmem_test.go
 media.go
 media_audit_fix_test.go
 media_hls.go
+media_pipeline.go
+media_pipeline_test.go
 media_sync_s3_test.go
 media_test.go
 merge_test.go
+mux.go
+mux_test.go
 net_plugin.go
 net_plugin_linux.go
 net_plugin_other.go
@@ -137,14 +149,28 @@ net_verify.go
 net_verify_test.go
 new1_test.go
 night_batch1_test.go
+notify_gate.go
+notifygate/honeypot.go
+notifygate/honeypot_test.go
+notifygate/notifygate.go
+notifygate/notifygate_test.go
+observability/observability.go
+observability/observability_test.go
 pack.sh
 packfix_phase2_test.go
 packfix_phase3_test.go
 panel_audit_fix_test.go
+panelsession/panelsession_test.go
+panelsession/save.go
+panelsession/session.go
 parity_test.go
 perf_bench_test.go
+persist_simple.go
+persist_simple_test.go
 presence_ws.go
 presence_ws_test.go
+publishstate/publish.go
+publishstate/publish_test.go
 ratelimit_loopback_test.go
 reach.go
 reach_admin.go
@@ -337,6 +363,7 @@ tools/check_dependency_pins.py
 tools/check_disk_names.py
 tools/check_disk_secrets.py
 tools/check_fresh_deploy.py
+tools/check_gate_tiers.py
 tools/check_key_fetch.py
 tools/check_launcher_key.py
 tools/check_memfd.py
@@ -354,6 +381,7 @@ tools/check_tls_not_rate_limited.py
 tools/check_tracked_files.py
 tools/check_tunnel_default.py
 tools/check_tunnel_node.js
+tools/check_variant_parity.py
 tools/check_woff2.py
 tools/check_woff2_boot.py
 tools/check_workflow_paths.py
@@ -365,10 +393,16 @@ tools/core_exports.map
 tools/decoy.c
 tools/decoy.h
 tools/dump_woff2.py
+tools/e2e_decoy.py
+tools/e2e_environ.py
+tools/e2e_gate.py
 tools/e2e_http.py
+tools/e2e_memfd.py
+tools/e2e_tg.py
 tools/exports.map
 tools/failure_test.py
 tools/gate_cgo_avx.sh
+tools/gate_tiers.json
 tools/gcm3.c
 tools/gen_guard_strings.py
 tools/gen_release_key.py
@@ -388,6 +422,7 @@ tools/postprocess.py
 tools/preflight.py
 tools/publish_pack.py
 tools/release_freshness.py
+tools/release_receipt.py
 tools/requirements-ci.txt
 tools/requirements-classic-ci.txt
 tools/rtc.c
@@ -411,18 +446,23 @@ tools/test_check_thin_launcher.py
 tools/test_check_tracked_files.py
 tools/test_check_workflow_secrets.py
 tools/test_ci_check_coverage.py
+tools/test_group14_ci.py
 tools/test_publish_pack.py
 tools/test_release_freshness.py
 tools/test_shadow_ledger.py
 tools/test_validate_dispatch_inputs.py
 tools/tracked_manifest.txt
 tools/validate_dispatch_inputs.py
+tools/variant_allowlist.json
 tools/verify_pack.py
 tools/zeroize.c
 tools/zstd_trace_stub.c
 traffic.go
 traffic_audit_fix_test.go
+traffic_ledger_guard_test.go
 traffic_test.go
+tunnel_decision.go
+tunnel_decision_test.go
 tunnel_fallback_test.go
 tunnel_test.go
 tunnelwrap/batch4_test.go
@@ -445,4 +485,6 @@ udp_game.go
 udp_game_test.go
 udp_heartbeat.go
 udp_heartbeat_test.go
+udp_owner.go
+udp_owner_test.go
 uuid_override_test.go

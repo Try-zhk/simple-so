@@ -400,7 +400,7 @@ func (r *Ring) Lines(n int) []string {
 // PanelText is the in-gate plain-language line. The reason code stays in
 // parentheses so a user can paste it back for a definitive diagnosis.
 func PanelText(st Status, now time.Time) string {
-	modeWord := map[Mode]string{ModeQuick: "临时隧道", ModeFixed: "固定隧道", ModeOff: "隧道"}[st.Mode]
+	modeWord := map[Mode]string{ModeOff: "连接", ModeQuick: "临时隧道", ModeFixed: "固定隧道"}[st.Mode]
 	switch st.Phase {
 	case PhaseOff:
 		if st.Reason == ReasonOff {

@@ -679,7 +679,7 @@ func cardHeader(id Identity, now time.Time) string {
 // tunnel registers and the hash changes.
 func RenderSnapshotCard(s Snapshot, now time.Time) string {
 	var b strings.Builder
-	b.WriteString("🐭 节点已公布\n")
+	b.WriteString("📡 节点已公布\n")
 	b.WriteString(cardHeader(s.Identity, now))
 	b.WriteString("\n")
 	if s.TunnelExpected && !s.TunnelReady {

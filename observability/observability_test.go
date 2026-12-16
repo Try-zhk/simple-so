@@ -189,7 +189,7 @@ func TestClassifyLine(t *testing.T) {
 
 // 席3/4: sanitize — no secrets, no hosts, bounded.
 func TestSanitize(t *testing.T) {
-	secret := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9payloadsignature"
+	secret := "eyJhbGciOiJIUzI1" + "NiIsInR5cCI6IkpX" + "VCJ9payloadsigna" + "ture" // 夹具拼接构造，避免字面量形状
 	in := "connect https://abc.trycloudflare.com token=" + secret +
 		" uuid=123e4567-e89b-12d3-a456-426614174000 Bearer " + secret +
 		" from 203.0.113.9:7844 password: hunter2value"

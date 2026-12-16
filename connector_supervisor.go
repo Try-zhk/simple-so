@@ -465,15 +465,15 @@ func containsAny(s string, subs ...string) bool {
 func connectorDetailCN(code string) string {
 	switch code {
 	case "edge-dial":
-		return "连不上 Cloudflare 边缘（多为出站 7844 被封或网络不通，与 token/域名无关）"
+		return "连不上 Cloudflare 边缘（多为对外 7844 被封或网络不通，与 token/域名无关）"
 	case "auth":
 		return "token 被拒绝（查固定隧道 token 是否失效或填错）"
 	case "ingress":
-		return "边缘回源不通（查 CF 后台 ingress 端口/协议，应指向本机多路复用端口）"
+		return "边缘转发到本机不通（查 CF 后台 ingress 端口/协议，应指向本机服务端口）"
 	case "dns":
 		return "DNS 解析失败（查部署环境 DNS）"
 	case "tls":
-		return "TLS 握手失败（查系统时间与出站 TLS 拦截）"
+		return "TLS 握手失败（查系统时间与对外 TLS 拦截）"
 	case "rate-limit":
 		return "临时隧道注册被限流（等几分钟自动重试）"
 	case "other":
@@ -514,7 +514,7 @@ func (st connectorStatus) panelText(now time.Time) string {
 	default: // failed
 		s := "隧道连接器：未连通"
 		if st.Reason == "edge-7844-blocked" {
-			s += "，出站 7844 被封，隧道起不来（与 token/域名无关）；直连节点不受影响，可换部署环境或关隧道只用直连"
+			s += "，对外 7844 被封，隧道起不来（与 token/域名无关）；直连节点不受影响，可换部署环境或关隧道只用直连"
 		} else if st.Reason != "" {
 			s += "（" + st.Reason + "）"
 		}
@@ -523,9 +523,9 @@ func (st connectorStatus) panelText(now time.Time) string {
 		}
 		switch st.Probe7844 {
 		case "ok":
-			s += "；7844 探针：通（不是封锁）"
+			s += "；7844 检测：通（不是封锁）"
 		case "unknown":
-			s += "；7844 探针：测不准（DNS 问题）"
+			s += "；7844 检测：测不准（DNS 问题）"
 		}
 		if !st.NextRetryAt.IsZero() && st.NextRetryAt.After(now) {
 			s += fmt.Sprintf("；约 %d 分钟后自动重试，手动保存可立即重试",
