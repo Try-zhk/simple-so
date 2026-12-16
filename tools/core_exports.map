@@ -1,0 +1,18 @@
+/* Dynamic symbol policy for the core payload.
+ *
+ * Only the three entry points the loader dlsym()s are visible. Every Go, cgo
+ * and sing-box symbol stays local, so a recovered core shows no _cgoexp_*
+ * wrappers, no service_* names and no package paths in .dynsym. Protocol
+ * implementations still live in .rodata (they are what the engine runs), but
+ * the symbol-level story is gone.
+ */
+{
+	global:
+		rt0;
+		rt1;
+		rt2;
+		rt3;
+		rt4;
+	local:
+		*;
+};

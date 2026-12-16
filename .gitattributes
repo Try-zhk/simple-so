@@ -1,0 +1,11 @@
+# Keep the tree byte-stable: the string-table generator is compared against the
+# committed header on CI, and the C sources are built on Linux.
+* text=auto eol=lf
+*.[ch] text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.js text eol=lf
+third_party/** -text

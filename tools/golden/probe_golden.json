@@ -1,0 +1,14 @@
+{
+  "/": {
+    "bytes": 3510,
+    "sha256": "533ca62e2a989655"
+  },
+  "/assets/arena.css": {
+    "bytes": 9433,
+    "sha256": "8cbb16409d22b2be"
+  },
+  "/assets/arena.js": {
+    "bytes": 54631,
+    "sha256": "8c798365fed28475"
+  }
+}

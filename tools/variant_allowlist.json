@@ -1,0 +1,25 @@
+{
+ "_comment": "Files allowed to differ between variants (small/big/merged). Everything else must be byte-identical; enforced by tools/check_variant_parity.py at sync time. Every pattern needs a reason; blanket patterns are rejected. Integrator: replace seed patterns with the M1 diff classification.",
+ "allow": [
+  {
+   "pattern": "profile*.go",
+   "reason": "variant calibration profile (memory tier defaults)"
+  },
+  {
+   "pattern": "variant*.go",
+   "reason": "variant hooks; semantic differences live here, nowhere else"
+  },
+  {
+   "pattern": "launcher/**",
+   "reason": "launcher templates carry per-variant parameters"
+  },
+  {
+   "pattern": "tools/signing_policy.json",
+   "reason": "per-repo signing state"
+  },
+  {
+   "pattern": "tools/tracked_manifest.txt",
+   "reason": "regenerated per repo"
+  }
+ ]
+}

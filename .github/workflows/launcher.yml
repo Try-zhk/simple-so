@@ -1,0 +1,268 @@
+name: Launcher checks
+
+# The launchers are uploaded by a deployment, not packed into the artifacts, so
+# editing one does not require a build. This workflow is the gate that used to
+# live inside the build: it runs in seconds, needs no toolchain, and covers the
+# two files a deployment actually copies.
+#
+# The build workflow still runs its own copy of these checks before packing,
+# because a launcher that cannot open the modules it ships beside is a broken
+# release. Duplicating them is cheaper than the alternative, which is building
+# 24 MB of artifacts to find out that a Python file has a syntax error.
+
+concurrency:
+  # false：新 push 不中途取消正在上传 latest 的 release；
+  # 排队旧 run 由新鲜度门跳过发布。
+  group: launcher-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'launcher/**'
+      # 所有检查脚本，再去掉那几个必须加载产物才能跑的。它们由 main.yml 负责，
+      # 在这里跑只会因为没有 cache-*.bin 而失败。
+      - 'tools/check_*.py'
+      - 'tools/check_*.js'
+      - 'tools/ci_check_coverage.py'
+      - 'tools/test_*.py'
+      - 'tools/requirements-classic-ci.txt'
+      - 'tools/signing_policy.json'
+      - 'tools/shadow_ledger.py'
+      - 'tools/gate_tiers.json'
+      - 'tools/variant_allowlist.json'
+      - 'tools/golden/**'
+      - 'tools/release_freshness.py'
+      - 'tools/tracked_manifest.txt'
+      - '.github/workflows/**'
+      - '!tools/check_assets.py'
+      - '!tools/check_disk_secrets.py'
+      - '!tools/check_memfd.py'
+      - '!tools/check_no_false_positive.py'
+      - '!tools/check_recovery.py'
+      - '!tools/check_supervisor.py'
+      - '!tools/check_tls_not_rate_limited.py'
+      - '!tools/check_woff2.py'
+      - '!tools/check_woff2_boot.py'
+      - '!tools/check_plain_engine.py'
+      - '!tools/check_binary_hygiene.py'
+  pull_request:
+    paths:
+      - 'launcher/**'
+      - 'tools/check_*.py'
+      - 'tools/check_*.js'
+      - 'tools/ci_check_coverage.py'
+      - 'tools/test_*.py'
+      - 'tools/requirements-classic-ci.txt'
+      - 'tools/signing_policy.json'
+      - 'tools/shadow_ledger.py'
+      - 'tools/gate_tiers.json'
+      - 'tools/variant_allowlist.json'
+      - 'tools/golden/**'
+      - 'tools/release_freshness.py'
+      - 'tools/tracked_manifest.txt'
+      - '.github/workflows/**'
+      - '!tools/check_assets.py'
+      - '!tools/check_disk_secrets.py'
+      - '!tools/check_memfd.py'
+      - '!tools/check_no_false_positive.py'
+      - '!tools/check_recovery.py'
+      - '!tools/check_supervisor.py'
+      - '!tools/check_tls_not_rate_limited.py'
+      - '!tools/check_woff2.py'
+      - '!tools/check_woff2_boot.py'
+      - '!tools/check_plain_engine.py'
+      - '!tools/check_binary_hygiene.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # CI/test instances must never notify the operator.
+  NOTIFY_ON: "0"
+  TG_NOTIFY: "0"
+
+jobs:
+  launcher:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Actions are SHA-pinned
+        # A mutable tag runs whatever it points at on the day; every
+        # uses: in either workflow must name a full commit SHA with
+        # the release in a trailing comment. Both shapes count:
+        # "- uses:" and the indented "uses:" under a named step.
+        run: |
+          set -euo pipefail
+          for wf in .github/workflows/launcher.yml .github/workflows/main.yml; do
+            if grep -E '^[[:space:]]*(- )?uses: [^ ]+@' "$wf" | grep -vE '@[0-9a-f]{40} #'; then
+              echo "::error::unpinned action reference in $wf"
+              exit 1
+            fi
+          done
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            tools/requirements-ci.txt
+            launcher/python/classic/requirements.txt
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Syntax
+        run: |
+          set -euo pipefail
+          python3 -m py_compile launcher/python/classic/app.py launcher/python/thin/app.py launcher/python/offline/app.py
+          node --check launcher/node/classic/index.js
+          node --check launcher/node/thin/index.js
+          node --check launcher/node/offline/index.js
+
+      - name: Dependencies
+        # The checks import the launcher, which opens a sealed settings file and
+        # a zstd container. Both are declared in requirements.txt -- if one were
+        # missing, the first boot would fail on a deployment rather than here.
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-classic-ci.txt
+
+      - name: No key or address in the source
+        run: python3 tools/check_launcher_key.py
+
+      - name: Downloads land under the names a package would use
+        run: python3 tools/check_disk_names.py
+
+      - name: The key is fetched once and written sealed
+        run: python3 tools/check_key_fetch.py
+
+      - name: Both launchers agree about the tunnel
+        run: |
+          set -euo pipefail
+          python3 tools/check_tunnel_default.py
+          node tools/check_tunnel_node.js
+
+      - name: Stdio redirection and memfd degrade instead of throwing
+        run: node tools/check_node_stdio.js
+
+      - name: Node probe and cpu compat
+        # 试加载是让可选模块崩掉时服务不倒的那一层，CPU 兼容开关是它的配套。
+        # 两条都只在失败路径上起作用，所以只有测试能给它们覆盖。
+        run: node tools/check_node_probe.js
+
+      - name: Lite launchers differ only by the cache flag
+        run: python3 tools/check_thin_launcher.py
+
+      - name: No timestamp rewriting
+        # Backdating manufactured the stat contradiction (mtime before
+        # birth, identical ns tails). Natural write times only.
+        run: python3 tools/check_no_backdate.py
+
+      - name: Workflow path filters are consistent
+        # Replays both workflows' `paths` filters against a case table, so a
+        # filter mistake surfaces here instead of shipping a stale artifact
+        # because the wrong workflow ran (or nothing ran). Needs PyYAML,
+        # which lives in tools/requirements-ci.txt, not in
+        # launcher/python/classic/requirements.txt -- that file is the launcher's runtime
+        # deps, not CI's.
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          python3 tools/check_workflow_paths.py
+          python3 tools/check_workflow_secrets.py
+          python3 tools/check_dependency_pins.py
+          python3 tools/check_source_credentials.py
+          python3 -m unittest tools.test_check_workflow_secrets tools.test_validate_dispatch_inputs tools.test_publish_pack tools.test_check_binary_hygiene tools.test_check_source_credentials tools.test_check_dependency_pins tools.test_ci_check_coverage tools.test_release_freshness tools.test_check_thin_launcher tools.test_check_tracked_files tools.test_check_console_plain
+
+      - name: Console plainness (probe-face/shadow-ledger are P2 audit tier)
+        run: |
+          set -euo pipefail
+          python3 tools/check_console_plain.py
+          python3 -m unittest tools.test_check_thin_launcher
+
+      - name: Every check script is called somewhere
+        # M8 already happened once: eight product checks were listed in the
+        # `paths` filter but no step ever ran them, so they rotted silently.
+        # tools/ci_check_coverage.py scans tools/check_*.py and
+        # tools/check_*.js and fails if any of them is not actually invoked
+        # in main.yml or launcher.yml. A new check script that is not wired
+        # into a step fails here instead of rotting. Stdlib only, no pip.
+        run: |
+          set -euo pipefail
+          python3 tools/check_tracked_files.py
+          python3 tools/ci_check_coverage.py
+
+  release:
+    name: Publish launcher bundle
+    # 启动器改动不触发 main 全量构建；没有自己的发布 job，
+    # 启动器修复就滞后到下次引擎发布（bug-hunt4 第14队）。
+    # 只认 push 到 main（门禁精确白名单），手动/PR
+    # 构建绝不覆盖 latest。包内含每种 Node 形态的
+    # package-lock.json：部署随行锁文件，npm 不再现场解析
+    # 未钉传递依赖（check_dependency_pins 盯住随行清单）。
+    needs: [launcher]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      # 与 main.yml release 分组并行（资产名不交叠，
+      # create 竞态有兜底）；组名独占防外部抢占。
+      group: latest-release-launcher
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Release freshness (old run must not downgrade)
+        id: fresh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/release_freshness.py launcher.yml
+      - name: Release freshness recheck (TOCTOU before publish)
+        id: fresh2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_freshness.py launcher.yml
+
+      - name: Bundle launchers with lockfiles and publish to latest
+        if: steps.fresh.outputs.fresh == 'true' && steps.fresh2.outputs.fresh == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tar --sort=name --owner=0 --group=0 --numeric-owner -cf - \
+            launcher/python/classic/app.py \
+            launcher/python/classic/requirements.txt \
+            launcher/python/thin/app.py \
+            launcher/python/thin/requirements.txt \
+            launcher/python/offline/app.py \
+            launcher/python/offline/requirements.txt \
+            launcher/node/classic/index.js \
+            launcher/node/classic/package.json \
+            launcher/node/classic/package-lock.json \
+            launcher/node/thin/index.js \
+            launcher/node/thin/package.json \
+            launcher/node/thin/package-lock.json \
+            launcher/node/offline/index.js \
+            launcher/node/offline/package.json \
+            launcher/node/offline/package-lock.json \
+            tools/signing_policy.json \
+            | gzip -n > launcher-bundle.tar.gz
+          sha256sum launcher-bundle.tar.gz > launcher-bundle.tar.gz.sha256
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "runtime latest" \
+              --notes "obfuscated runtime artifacts and launcher bundle" \
+              || gh release view latest >/dev/null
+          fi
+          gh release upload latest launcher-bundle.tar.gz \
+            launcher-bundle.tar.gz.sha256 --clobber

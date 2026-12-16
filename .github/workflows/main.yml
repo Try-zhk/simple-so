@@ -1,0 +1,1302 @@
+name: Build runtime
+# defaults plain rebuild
+# thin/classic rename rebuild
+# bugfix2 rebuild
+# bugfix7 rebuild
+# bugfix8 rebuild
+
+on:
+  push:
+    branches: [main]
+    # Build only when something that ends up inside the artifacts changes.
+    #
+    # The launchers are deliberately absent: app.py and index.js are uploaded by
+    # a deployment, not packed into cache-*.bin, so editing one changes nothing
+    # the build produces. They are covered by launcher.yml, which runs in
+    # seconds and does not need a toolchain.
+    #
+    # tools/ is an explicit list, not a glob: only files compiled into the
+    # artifacts or actually run by this pipeline. Editing a manual audit
+    # script must not rebuild both architectures.
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'tunnelwrap/**'
+      - 'third_party/**'
+      - 'pack.sh'
+      - 'build.sh'
+      # 任意 workflow 文件（含新增的）都触发门禁：新文件
+      # 不过秘密门就等于绕过（bug-hunt6 第14队）。
+      - '.github/workflows/**'
+      # tools/ 只列真进产物或本流水线真跑的（build.sh/pack.sh/main.yml
+      # 引用的并集）。以前是 tools/** 通配再排除 check_*，改一个手动
+      # 审计脚本也全量重建双架构。gate 类检查脚本由 launcher.yml 秒级
+      # 覆盖，不在这里；手动工具（audit_disguise/e2e_http/measure 等）
+      # 改了不触发构建。新增进产物的工具必须同步加进这份清单，
+      # check_workflow_paths.py 的用例表会盯住漂移。
+      - 'tools/audit.py'
+      - 'tools/build_mbedtls.sh'
+      - 'tools/check_assets.py'
+      - 'tools/check_binary_hygiene.py'
+      - 'tools/check_disk_secrets.py'
+      - 'tools/check_memfd.py'
+      - 'tools/check_no_false_positive.py'
+      - 'tools/check_plain_engine.py'
+      - 'tools/check_recovery.py'
+      - 'tools/check_thin_launcher.py'
+      - 'tools/check_workflow_paths.py'
+      - 'tools/check_workflow_secrets.py'
+      - 'tools/check_source_credentials.py'
+      - 'tools/check_tracked_files.py'
+      - 'tools/check_console_plain.py'
+      - 'tools/tracked_manifest.txt'
+      - 'tools/check_dependency_pins.py'
+      - 'tools/check_probe_face.py'
+      - 'tools/shadow_ledger.py'
+      - 'tools/golden/**'
+      - 'tools/check_tls_not_rate_limited.py'
+      - 'tools/check_woff2.py'
+      - 'tools/check_woff2_boot.py'
+      - 'tools/clean_engine.c'
+      - 'tools/clean_exports.map'
+      - 'tools/core_exports.map'
+      - 'tools/decoy.c'
+      - 'tools/decoy.h'
+      - 'tools/exports.map'
+      - 'tools/gate_cgo_avx.sh'
+      - 'tools/gcm3.c'
+      - 'tools/gen_guard_strings.py'
+      - 'tools/guard.c'
+      - 'tools/guard.h'
+      - 'tools/guard_logic.c'
+      - 'tools/guard_logic.h'
+      - 'tools/guard_logic_test.c'
+      - 'tools/guard_strings.h'
+      - 'tools/loader.c'
+      - 'tools/make_overlay.py'
+      - 'tools/pack3.py'
+      - 'tools/plain_exports.map'
+      - 'tools/postprocess.py'
+      - 'tools/preflight.py'
+      - 'tools/publish_pack.py'
+      - 'tools/requirements-ci.txt'
+      - 'tools/requirements-classic-ci.txt'
+      - 'tools/signing_policy.json'
+      - 'tools/validate_dispatch_inputs.py'
+      - 'tools/release_freshness.py'
+      - 'tools/ci_check_coverage.py'
+      - 'tools/gate_tiers.json'
+      - 'tools/check_gate_tiers.py'
+      - 'tools/check_variant_parity.py'
+      - 'tools/variant_allowlist.json'
+      - 'tools/release_receipt.py'
+      - 'tools/e2e_memfd.py'
+      - 'tools/e2e_environ.py'
+      - 'tools/e2e_decoy.py'
+      - 'tools/e2e_tg.py'
+      - 'tools/e2e_gate.py'
+      - 'tools/rtc.c'
+      - 'tools/rtc.h'
+      - 'tools/rtc_selftest.c'
+      - 'tools/rtcrypto.py'
+      - 'tools/scrub.py'
+      - 'tools/seal_module.py'
+      - 'tools/secure_arena.c'
+      - 'tools/secure_arena.h'
+      - 'tools/selftest.sh'
+      - 'tools/selftest.py'
+      - 'tools/verify_pack.py'
+      - 'tools/zeroize.c'
+      - 'tools/zstd_trace_stub.c'
+  workflow_dispatch:
+    # 秘密绝不走 dispatch 输入：输入会编译进产物并随公开 pack 发布，
+    # 且在 run 页面可见。隧道/TG/订阅凭据只在面板环境变量或控制台里填。
+    # 手动构建只产 artifact、不发布（release job 只认 push 事件）。
+    inputs:
+      enable_argo:
+        description: "Enable the relay tunnel; on by default. Uncheck to keep every outbound connection pointed at this deployment."
+        required: false
+        type: boolean
+        default: true
+      argo_domain:
+        description: "固定 Argo 隧道域名；留空 = 临时 Argo 自动分配"
+        required: false
+      argo_protocol:
+        description: "Argo 传输协议；不确定选 http2"
+        required: false
+        type: choice
+        options:
+          - http2
+          - quic
+          - auto
+        default: http2
+      sub_path:
+        description: "订阅路径；留空 = 内置默认"
+        required: false
+      hard_literals:
+        description: "加密 Go 字面量（体积约 3 倍，小内存机器慎开）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # cancel-in-progress 必须 false：true 会在新 push 时中途
+  # 取消正在上传 latest/pack 的 release（混合资产）。排队
+  # 的旧 run 由 release 新鲜度门跳过发布，不降级。
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # CI/test instances must never notify the operator. The
+  # engine enforces it (CI form: compiled defaults off,
+  # Telegram egress loopback-only); there is deliberately no
+  # global NOTIFY_ON=0 here, because a panel variable outranks
+  # console settings and would break the watcher unit tests.
+  # Steps that boot the engine disable notifications or use
+  # fake credentials with a loopback API base.
+  SINGBOX_TAGS: "with_quic with_utls"
+  # Go 钉死到补丁版，不浮动：build job 和 so job 用同一个值。
+  #
+  # 补丁版浮动会悄悄换掉代码生成——而这条管线恰恰对代码生成敏感（CGO
+  # 的 memset 向量化成 VEX 指令就是 gcc/Go 版本相关的行为，门禁的存在
+  # 本身就说明了这一点）。要升级时改这一处，两个 job 一起动。
+  GO_VERSION: "1.27.4"
+  GARBLE_VERSION: "v0.18.0"
+  # 指令集下限，显式钉死。
+  #
+  # Go 的默认值今天就是这两个，但默认值会跟着工具链走，而产物的目标是一堆
+  # 便宜 VPS 和虚拟化宿主——它们报告的特性常常在真机上执行不了。钉住这两行，
+  # 换 Go 版本也不会悄悄抬高要求。
+  GOAMD64: "v1"
+  GOARM64: "v8.0"
+  # Runner 基线同理钉死在 22.04（glibc 2.35）：产物是被面板上的
+  # Python/Node dlopen 的，构建机 glibc 比目标机新时，符号版本对不上
+  # 就直接加载失败。ARM 矩阵以前用 ubuntu-24.04-arm（glibc 2.39），
+  # 与 x86 的 22.04 不一致，ARM 机器先踩这个坑；现在两边同基线，
+  # so job（交叉编译隧道模块）也一样，不需要 24.04 的任何东西。
+
+jobs:
+  gate:
+    # Cheap checks first: syntax, thin/classic launcher gates and the
+    # tunnel decision fail in under a minute here instead of after the
+    # double-arch build has run. Everything heavy needs this job.
+    name: Cheap gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            tools/requirements-ci.txt
+            launcher/python/classic/requirements.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install check dependencies once
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-classic-ci.txt
+      - name: Honeypot must not log to console (in-console ring only)
+        run: |
+          set -euo pipefail
+          if grep -rnE 'log\.Print(f|ln)?\([^)]*(honeypot|security:)' --include='*.go' . | grep -v '_test.go'; then
+            echo '::error::honeypot/security event written to process console; use consoleLogPush'
+            exit 1
+          fi
+          grep -q '"--metrics", "127.0.0.1:0"' tunnelwrap/main.go
+          grep -q '"--autoupdate-freq", "240000h"' tunnelwrap/main.go
+          # --no-autoupdate is fake-off upstream: it resets the
+          # check freq to 24h and still queries the update host.
+          if grep -q '"--no-autoupdate"' tunnelwrap/main.go; then
+            echo '::error::--no-autoupdate reintroduces daily update checks'
+            exit 1
+          fi
+      - name: Launcher syntax and gates
+        run: |
+          set -euo pipefail
+          python3 -m py_compile launcher/python/classic/app.py launcher/python/thin/app.py launcher/python/offline/app.py
+          node --check launcher/node/classic/index.js
+          node --check launcher/node/thin/index.js
+          node --check launcher/node/offline/index.js
+          python3 tools/check_thin_launcher.py
+          python3 tools/check_launcher_key.py
+          python3 tools/check_disk_names.py
+          python3 tools/check_key_fetch.py
+          python3 tools/check_tunnel_default.py
+          node tools/check_tunnel_node.js
+          node tools/check_node_stdio.js
+          node tools/check_node_probe.js
+          python3 tools/check_no_backdate.py
+          # 跨 workflow 红灯拦发布（hunt7 第14队）：launcher
+          # 独有门在 main gate 同跑，launcher 红 main 不照发。
+          python3 tools/check_dependency_pins.py
+          python3 tools/check_console_plain.py
+          python3 tools/check_tracked_files.py
+          python3 tools/check_workflow_paths.py
+          python3 tools/check_workflow_secrets.py
+          python3 tools/check_source_credentials.py
+          python3 -m unittest tools.test_check_workflow_secrets tools.test_validate_dispatch_inputs tools.test_publish_pack tools.test_check_binary_hygiene tools.test_check_source_credentials tools.test_check_dependency_pins tools.test_ci_check_coverage tools.test_release_freshness tools.test_check_thin_launcher tools.test_check_tracked_files tools.test_check_console_plain
+          python3 tools/ci_check_coverage.py
+          python3 tools/check_gate_tiers.py
+          python3 tools/check_variant_parity.py --check-allowlist
+
+  crypto:
+    needs: gate
+    name: Crypto and generator gates
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('tools/requirements-ci.txt') }}
+
+      - name: Required sources are present
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in tools/rtc.c tools/rtc.h tools/rtc_selftest.c tools/guard.c \
+                   tools/guard.h tools/guard_strings.h tools/secure_arena.h \
+                   tools/gcm3.c tools/pack3.py tools/rtcrypto.py \
+                   tools/verify_pack.py tools/audit.py tools/postprocess.py \
+                   tools/gen_guard_strings.py tools/exports.map tools/clean_exports.map \
+                   tg_defaults.go \
+                   tools/guard_logic.c tools/guard_logic.h \
+                   tools/guard_logic_test.c tools/decoy.c \
+                   tools/core_exports.map tools/plain_exports.map engine_abi.go pack.sh \
+                   launcher/python/classic/app.py launcher/python/thin/app.py launcher/python/offline/app.py \
+                   launcher/node/classic/index.js launcher/node/thin/index.js launcher/node/offline/index.js \
+                   link.go; do
+            if [ ! -f "$f" ]; then
+              echo "::error::missing tracked source: $f"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Gate logic (runs on the runner, no /proc needed)
+        run: |
+          set -euo pipefail
+          cc -O2 -Wall -Wextra -std=c99 -I tools -o /tmp/guard_logic_test \
+            tools/guard_logic_test.c tools/guard_logic.c
+          /tmp/guard_logic_test
+
+      - name: C primitives (RFC 8439 vectors)
+        run: |
+          set -euo pipefail
+          cc -O2 -Wall -Wextra -I tools -o rtc_selftest tools/rtc_selftest.c tools/rtc.c
+          ./rtc_selftest
+
+      - name: Python mirror
+        run: python3 tools/rtcrypto.py --selftest
+
+      - name: Module container round trip
+        # The container the launchers open: RTM4 + XOR stream. Cheap to check,
+        # and it catches a sealer/launcher drift before a release ships it.
+        run: |
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          python3 tools/seal_module.py --selftest
+
+      - name: Asset builders cross-check
+        # tools/check_assets.py re-implements the Go asset builders in Python
+        # and validates the bytes with real decoders (Pillow for the icons,
+        # Brotli for the font stream). It needs no built product, so it lives
+        # in this job rather than waiting for a core.
+        run: |
+          set -euo pipefail
+          python3 tools/check_assets.py
+
+      # Launcher syntax / tunnel decision / stdio checks live in
+      # the gate job only (this job needs gate); they used to run
+      # twice per build with no extra evidence (group14).
+      - name: String table is reproducible
+        run: |
+          set -euo pipefail
+          python3 tools/gen_guard_strings.py > /tmp/guard_strings.h
+          diff -u tools/guard_strings.h /tmp/guard_strings.h
+
+      - name: Host reachability report (informational)
+        run: |
+          set -euo pipefail
+          python3 tools/preflight.py || true
+
+      - name: Set up Go
+        # The step below runs `go mod download` / `go list`; without this
+        # the job has no Go toolchain (it was the only job missing it).
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Tunnel module builds against a reachable client
+        # The core no longer downloads the client; the tunnel module links it in
+        # at build time. What is still worth checking here is that the pinned
+        # dependency resolves -- the `so` job compiles against it later, and a
+        # dead pin would surface there as a confusing compile error instead of a
+        # network failure.
+        run: |
+          set -euo pipefail
+          cd tunnelwrap
+          go mod download github.com/cloudflare/cloudflared
+          dir=$(go list -m -f '{{.Dir}}' github.com/cloudflare/cloudflared)
+          echo "client source: $dir"
+          test -d "$dir" || { echo "::error::cloudflared module did not resolve"; exit 1; }
+          test -d "$dir/cmd/cloudflared/tunnel" \
+            || { echo "::error::the tunnel command is missing from the pinned commit"; exit 1; }
+          grep -q 'func Init' "$dir/cmd/cloudflared/tunnel/"*.go \
+            || { echo "::error::tunnel.Init is not in the pinned commit"; exit 1; }
+          echo "pinned cloudflared resolves and exposes tunnel.Init"
+
+  build:
+    needs: gate
+    name: Build core (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      # 单架构先红就取消另一架构，不陪跑到底；代价是一次只看到一个
+      # 架构的失败，修完再跑即可。ttl180 保留 false（等待型）。
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86
+            target: x86_64
+          - os: ubuntu-22.04-arm
+            arch: arm
+            target: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('tools/requirements-ci.txt') }}
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install build tools
+        run: sudo apt-get install -y -qq --no-install-recommends zstd libzstd-dev binutils
+
+      # garble 二进制缓存：冷编译 garble 本身要几十秒，双架构各来一次。
+      # key 带 Go 版本——garble 是 Go 程序，工具链换了就该重编。
+      - name: Cache garble
+        id: garble-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/go/bin/garble
+          key: garble-${{ env.GARBLE_VERSION }}-go${{ env.GO_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install garble
+        if: steps.garble-cache.outputs.cache-hit != 'true'
+        run: go install mvdan.cc/garble@${{ env.GARBLE_VERSION }}
+
+      - name: Verify garble binary (cache or fresh install)
+        # 缓存命中的 garble 也要验版本+模块来源：缓存条目被
+        # 污染/串版时不能静默拿来构建发布产物。
+        run: |
+          set -euo pipefail
+          ~/go/bin/garble version
+          ~/go/bin/garble version | grep -F "${{ env.GARBLE_VERSION }}"
+          go version -m ~/go/bin/garble | grep -E 'mod[[:space:]]+mvdan.cc/garble[[:space:]]+${{ env.GARBLE_VERSION }}'
+          sha256sum ~/go/bin/garble
+
+      - name: Run unit tests
+        # The 180s TTL expiry test is excluded here on purpose: it runs in
+        # the parallel ttl180 job instead (same assertion, same 183s sleep,
+        # exactly once per arch). Keeping it in this step made the build job
+        # ~60% test time and pushed cold-cache runs past 10 minutes.
+        # Verified locally: the full suite minus this test runs in ~79s and
+        # never mentions it. Note -skip is a run-time filter: `go test
+        # -list` does not reflect it, so the check has to be a real run,
+        # not a listing.
+        # The production tags are load-bearing, not cosmetic: without them
+        # every engine test skips (startEmbeddedEngine needs with_utls),
+        # including the live HY2 dial tests that prove Brutal actually
+        # engages instead of falling back to BBR -- the suite would run
+        # green while testing nothing. The tags match env.SINGBOX_TAGS,
+        # the tags build.sh builds the shipped core with.
+        # The overlay is part of the shipped shape (inject-only
+        # REALITY inbound, no loopback listener); generating it here
+        # also gates sing-box upgrades: make_overlay.py fails if the
+        # pinned listener drifted from the patch's expected shape.
+        run: |
+          TREE="$(python3 tools/make_overlay.py --tree-out /tmp/overlay-tree)"
+          cd "$TREE" && go test -tags "with_quic with_utls" -skip '^TestHardenSubFileExpires180$' ./...
+
+      - name: Run tunnel module tests
+        # tunnelwrap is a nested module: the root ./... above
+        # excludes it, so without this step its tests (hostname
+        # change, disconnect reset, stop cleanup) never run in CI
+        # and regressions there ship green.
+        run: cd tunnelwrap && go test -count=1 ./...
+
+      - name: Prepare build defaults
+        env:
+          IN_ENABLE_ARGO: ${{ inputs.enable_argo }}
+          IN_ARGO_DOMAIN: ${{ inputs.argo_domain }}
+          IN_ARGO_PROTOCOL: ${{ inputs.argo_protocol }}
+          IN_SUB_PATH: ${{ inputs.sub_path }}
+        run: |
+          set -euo pipefail
+          python3 tools/validate_dispatch_inputs.py
+          python3 - >> "$GITHUB_ENV" <<'PY'
+          import base64, json, os
+          g = os.environ.get
+          def s(k):
+              return (str(g(k) or "")).strip()
+
+          # 表单只剩非秘密项；秘密（隧道凭据/TG/订阅 token）不进构建，
+          # 只在运行时环境变量或控制台里设置，绝不编译进公开产物。
+          #   enable_argo   -> OFFLINE_MODE   (only when unchecked)
+          #   argo_domain   -> PUBLIC_HOST
+          #   argo_protocol -> CDN_PROTOCOL
+          #   sub_path      -> API_PATH
+          vals = {}
+          argo = s("IN_ENABLE_ARGO").lower()
+          if argo == "false":
+              vals["OFFLINE_MODE"] = "true"
+          else:  # true, or push build with no inputs: temporary tunnel on by default
+              # Only TUNNEL_ENABLE here. OFFLINE_MODE overrides it in
+              # tunnelRequested(), so writing both would leave the tunnel off
+              # even when the box is ticked -- which is exactly what a stray
+              # copy of the line above did once.
+              vals["TUNNEL_ENABLE"] = "1"
+
+          pairs = {
+              "IN_ARGO_DOMAIN": "PUBLIC_HOST",
+              "IN_ARGO_PROTOCOL": "CDN_PROTOCOL",
+              "IN_SUB_PATH": "API_PATH",
+          }
+          for src, dst in pairs.items():
+              if s(src):
+                  vals[dst] = s(src)
+
+          if vals:
+              blob = base64.b64encode(json.dumps(vals).encode()).decode()
+              print("BUILD_DEFAULTS_B64=" + blob)
+          PY
+
+      - name: Build core
+        env:
+          TAGS: ${{ env.SINGBOX_TAGS }}
+          # Encrypt Go string literals at build time: protocol names,
+          # config templates and hint messages stop being readable in
+          # the recovered payload.
+          GARBLE_LITERALS: ${{ inputs.hard_literals && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          OUT="librt-core-${{ matrix.arch }}.so" bash build.sh
+
+      # Product checks against the core that was just built, before it is
+      # uploaded. These used to be listed in the `paths` filter above
+      # ("re-include") but no step ever ran them, so they rotted silently
+      # (check_memfd.py and check_supervisor.py crash on import today).
+      # check_supervisor.py is the exception: the supervisor it tested was
+      # removed in the Dec-10 launcher rewrite, so that file is marked
+      # deprecated instead of wired in.
+      - name: Launcher memfd path (rewritten for the current launcher)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          python3 tools/check_memfd.py
+
+      - name: No secrets readable on disk after boot
+        run: |
+          set -euo pipefail
+          python3 tools/check_disk_secrets.py "librt-core-${{ matrix.arch }}.so"
+          python3 tools/check_binary_hygiene.py "librt-core-${{ matrix.arch }}.so"
+
+      - name: Rate limiter never fires for legitimate traffic
+        run: |
+          set -euo pipefail
+          python3 tools/check_no_false_positive.py "librt-core-${{ matrix.arch }}.so"
+
+      - name: Rate-limited TLS clients get no HTTP reply
+        run: |
+          set -euo pipefail
+          python3 tools/check_tls_not_rate_limited.py "librt-core-${{ matrix.arch }}.so"
+
+      - name: Runtime stops and the port comes back
+        run: |
+          set -euo pipefail
+          python3 tools/check_recovery.py "librt-core-${{ matrix.arch }}.so"
+
+      - name: Served favicon decodes with a real decoder
+        # check_woff2.py needs the bytes a browser actually gets, so this
+        # boots the just-built core, downloads the served favicon over
+        # loopback and hands it to Pillow. The boot environment is set in `env:`
+        # below, not in the inline script: rt0 reads APP_BASE_DIR with a raw
+        # os.Getenv, which misses variables set after exec even before dlopen
+        # (see tools/check_disk_secrets.py header for the proof).
+        #
+        # Pillow decodes the ICO DIB; it is in tools/requirements-ci.txt,
+        # installed by the step below; every job runs on a fresh runner,
+        # so no other job's install carries over here. (Script filenames
+        # keep the legacy woff2 name; Driftline ships no font.)
+        env:
+          SERVER_PORT: "38491"
+          APP_BASE_DIR: ${{ runner.temp }}/woff2check
+          NOTIFY_ON: "0"
+          EXPORT_FILE: "0"
+          KSRT_STEALTH: "0"
+        run: |
+          set -euo pipefail
+          python3 tools/check_woff2_boot.py "librt-core-${{ matrix.arch }}.so" build/woff2.bin
+          python3 tools/check_woff2.py build/woff2.bin
+
+      # Pack 并入 build（同架构同 runner）：以前 pack 是独立 job，要等
+      # runner 冷启、下载 23MB core、再上传 loader/clean/segments 三件，
+      # pack 本身只是秒级 C 编译+压缩，往返占大头。现在 core 就在本地，
+      # 直接 pack，loader+clean+segments 合并成一个 packed artifact。
+      # core 本身不再上传——下游没人需要它（e2e 要 loader+segments，
+      # release 要 loader+clean），省一次 23MB 上传。
+      - name: Pack loader
+        run: |
+          set -euo pipefail
+          CORE="$PWD/librt-core-${{ matrix.arch }}.so" \
+            OUT="$PWD/librt-${{ matrix.arch }}.so" \
+            WORK="$PWD/work" \
+            bash pack.sh
+          cp work/clean-engine.so "clean-${{ matrix.arch }}.so"
+
+      - name: Loader ABI check
+        run: |
+          set -euo pipefail
+          f="librt-${{ matrix.arch }}.so"
+          for sym in jpeg_CreateDecompress jpeg_destroy_decompress jpeg_mem_src jpeg_std_error jpeg_read_header driftline_engine_boot driftline_engine_shutdown driftline_engine_diag driftline_engine_status driftline_engine_register_path; do
+            nm -D --defined-only "$f" | grep -qw "$sym" \
+              || { echo "::error::$sym is not exported from $f"; exit 1; }
+          done
+          if nm -D --defined-only "$f" | grep -qw service_start; then
+            echo "::error::old ABI symbol still exported"; exit 1
+          fi
+
+      - name: Upload packed loader
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          retention-days: 1
+          # .so/segments 已压缩或高熵，再压纯烧 CPU。
+          compression-level: 0
+          name: packed-${{ matrix.arch }}
+          path: |
+            librt-${{ matrix.arch }}.so
+            clean-${{ matrix.arch }}.so
+            work/payload/s*.bin
+          if-no-files-found: error
+
+      # Offline deployments load this build directly from disk: same
+      # core, plain engine ABI, no sealed pack and no update channel.
+      # The gate below is the strings/entropy/symbol contract for
+      # a readable .so.
+      - name: Build plain engine
+        env:
+          TAGS: ${{ env.SINGBOX_TAGS }}
+          PLAIN_ENGINE: "1"
+        run: |
+          set -euo pipefail
+          OUT="plain-${{ matrix.arch }}.so" bash build.sh
+          python3 tools/check_plain_engine.py "plain-${{ matrix.arch }}.so"
+          python3 tools/check_binary_hygiene.py "plain-${{ matrix.arch }}.so"
+
+      - name: Upload plain engine
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          retention-days: 1
+          compression-level: 0
+          name: plain-${{ matrix.arch }}
+          path: plain-${{ matrix.arch }}.so
+          if-no-files-found: error
+
+  # The one test that waits out a real 180s TTL. It used to live inside
+  # `go test ./...` in the build job, where it was ~60% of that job's wall
+  # time; running it here, in parallel with the build, takes the cold-cache
+  # run from ~11 min to ~8 min. The test itself is untouched: same file,
+  # same assertion, same 183s sleep, exactly once per arch.
+  #
+  # No `needs`: it starts at the same time as the build job. A failure here
+  # still fails the whole run (no continue-on-error anywhere), and the
+  # release job also lists it in `needs`, so nothing ships with a failed
+  # gate -- the release is the only downstream that waits for it, so the
+  # build -> pack -> e2e chain is not slowed down by it.
+  ttl180:
+    needs: gate
+    name: TTL expiry test (180s, ${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86
+            target: x86_64
+          - os: ubuntu-22.04-arm
+            arch: arm
+            target: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      # The root package is cgo (guard.c and friends), so `go test` needs a
+      # C compiler. Nothing else: this test only touches the filesystem and
+      # sleeps, no Python, no zstd, no garble.
+      - name: Run the 180s TTL expiry test
+        run: go test -run '^TestHardenSubFileExpires180$' ./...
+
+  e2e:
+    name: Selftest (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x86
+            target: x86_64
+          - os: ubuntu-22.04-arm
+            arch: arm
+            target: aarch64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('tools/requirements-ci.txt') }}
+
+      - name: Install tools
+        run: sudo apt-get install -y -qq --no-install-recommends zstd libzstd-dev
+
+      # packed artifact 里 loader/clean 在根、segments 在 work/payload/，
+      # 下载到工作区根目录即恢复 pack 时的布局。
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packed-${{ matrix.arch }}
+
+      - name: Selftest (quick tunnel, then tunnel disabled, then tamper)
+        run: |
+          set -euo pipefail
+          SO="$PWD/librt-${{ matrix.arch }}.so"
+          for port in 18099 19099; do
+            echo "== attempt on port $port"
+            # ARGO_ENABLED drives which phases selftest.sh runs, not whether
+            # this build can open a tunnel -- the module is always built. It is
+            # pinned here rather than wired to the checkbox so both phases run
+            # on every build, whatever the operator ticked.
+            if SO="$SO" PORT="$port" WORK="$PWD/work" \
+               ARGO_ENABLED=true \
+               bash tools/selftest.sh; then
+              exit 0
+            fi
+            echo "== attempt on $port failed, retrying"
+            sleep 3
+          done
+          exit 1
+
+      # Regression guard for the memfd boot failure (pack-test Bug 1): the
+      # launcher must NOT close the outer memfd fd after CDLL. glibc's dlopen
+      # caches by "/proc/self/fd/N" path string; if the outer fd is closed,
+      # the loader's inner memfd reuses the same fd number, dlopen returns
+      # the outer loader handle, dlsym(rt0~rt3) is NULL, and the core boots
+      # as a decoy (tunnel_up false, subscription 404) with no error.
+      # This step boots through the launcher's own map_module() with a memfd
+      # and asserts the live core (running + tunnel_up + 200 subscription),
+      # so a regression in the fd lifetime fails here instead of in production.
+      - name: Boot cache via memfd and fetch diag
+        env:
+          SERVER_PORT: "18140"
+          ARGO_DOMAIN: "selftest-quick.trycloudflare.com"
+          SERVER_IP: "203.0.113.10"
+          CFIP: "203.0.113.10"
+          SUB_PATH: "memfd"
+          SUB_TOKEN: "memfd-token-123"
+          HY2_OBFS: "false"
+          TG_NOTIFY: "0"
+          APP_BASE_DIR: ${{ github.workspace }}/work/memfd
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          E2E_ARCH="${{ matrix.arch }}" python3 tools/e2e_memfd.py
+
+      - name: Environment is not readable after start
+        env:
+          SERVER_PORT: "18120"
+          # Manual ingress, or there is nothing to publish: direct
+          # nodes only advertise a real ingress address (the egress
+          # address is never published) and this step hands the core
+          # no tunnel hostname either, so without NODE_HOST the
+          # subscription set is empty and the endpoint correctly
+          # answers 503 forever. The token gate is still what this
+          # step verifies: 200 with the token, 404 without.
+          # AS_TAG pins the node tag so no AS lookup leaves the runner.
+          NODE_HOST: "203.0.113.10"
+          NODE_PORT: "18120"
+          AS_TAG: "example.com-US"
+          SUB_PATH: "envcheck"
+          SUB_TOKEN: "tok-value-must-not-leak"
+          TG_BOT_TOKEN: "fake-bot-token"
+          # 成对假凭据：半配（只填令牌）按新语义停用通知、
+          # tg_ready=false；频道给假值成对，API 指 loopback 不真发。
+          TG_CHAT_ID: "424242"
+          TG_NOTIFY: "1"
+          TG_API_BASE: "http://127.0.0.1:18146"
+          HY2_OBFS: "false"
+          APP_BASE_DIR: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          E2E_ARCH="${{ matrix.arch }}" python3 tools/e2e_environ.py
+
+      - name: Decoy answers when the payload is not opened
+        env:
+          SERVER_PORT: "18130"
+          KSRT_MODE: "decoy"
+          NOTIFY_ON: "0"
+          TG_NOTIFY: "0"
+          APP_BASE_DIR: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          E2E_ARCH="${{ matrix.arch }}" python3 tools/e2e_decoy.py
+
+      - name: Telegram notify reaches the API (local capture)
+        # The notify loop waits for a relayed node, which only exists once a
+        # hostname is published. This step supplies ARGO_DOMAIN itself, so it
+        # exercises that path regardless of what the build default says -- and
+        # the tunnel is opt-in now, so gating on the checkbox would skip it on
+        # every ordinary run.
+        env:
+          SERVER_PORT: "18140"
+          ARGO_DOMAIN: "selftest-quick.trycloudflare.com"
+          TG_BOT_TOKEN: "fake-bot-token"
+          # 成对假凭据：半配（只填令牌）按新语义停用通知、
+          # tg_ready=false；频道给假值成对，API 指 loopback 不真发。
+          TG_CHAT_ID: "424242"
+          TG_API_BASE: "http://127.0.0.1:18145"
+          TG_NOTIFY: "1"
+          HY2_OBFS: "false"
+          APP_BASE_DIR: ${{ github.workspace }}/work/tg
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          E2E_ARCH="${{ matrix.arch }}" python3 tools/e2e_tg.py
+
+      - name: Gate reacts to real evidence only
+        # Backstop only: each segment self-limits below (120s on both
+        # arches, getter/destroy thread timeouts inside, one retry per
+        # segment), so a hang fails this step with the stage marker in
+        # the log instead of eating the whole job silently. The step
+        # budget covers three segments each failing once and retrying.
+        timeout-minutes: 12
+        env:
+          NOTIFY_ON: "0"
+          TG_NOTIFY: "0"
+        run: |
+          set -euo pipefail
+          E2E_ARCH="${{ matrix.arch }}" python3 tools/e2e_gate.py
+
+  # The tunnel helper: one Go module of its own, because cloudflared replaces
+  # urfave/cli and quic-go with forks that clash with the core's graph. The
+  # core itself is NOT rebuilt here: the packed librt from the build job is the
+  # core, so this job only produces the one extra module.
+  so:
+    needs: gate
+    # 22.04 与其他构建 job 同 glibc 基线（见 env 处的说明）：这个 job
+    # 交叉编译出的 fetch-*.so 同样被面板进程 dlopen，在 24.04 上编会把
+    # 两个架构的隧道模块都抬到 glibc 2.39 的符号版本上。
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('tools/requirements-ci.txt') }}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          # Same pin as env.GO_VERSION (see the comment there): one place to
+          # bump, both jobs move together.
+          go-version: ${{ env.GO_VERSION }}
+      # cloudflared's module tree is hundreds of megabytes; without this cache
+      # every build re-downloads all of it, and one slow proxy makes the job
+      # crawl. Keyed on tunnelwrap/go.mod, so a pin bump invalidates it.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          # v2 in the prefix: an entry written by an earlier run can be left
+          # half-extracted (the restore aborts with "Cannot open: File exists"
+          # on hundreds of files, and every later run restores the same broken
+          # archive). Bumping the prefix once is what escapes it; the go.mod and
+          # go.sum digests keep it correct from here on.
+          key: so-v2-${{ runner.os }}-${{ hashFiles('tunnelwrap/go.mod', 'tunnelwrap/go.sum') }}
+          # restore-keys 口径：只许 go mod/build 缓存前缀复用
+          # （go.sum 校验模块、build cache 按内容寻址，旧条目
+          # 不会冒充新代码）；garble/pip 缓存无 restore-keys，
+          # 精确 key 命中才用。
+          restore-keys: so-v2-${{ runner.os }}-
+
+      - name: Cross-compile the tunnel helper for both hosts
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null
+          (
+            cd tunnelwrap
+            # tunnelwrap/go.mod+go.sum are committed and pinned: verify
+            # them and build -mod=readonly. No `go mod tidy -e` here --
+            # tidy mutates the module graph at build time and -e hides
+            # exactly the stale-sum failure this step should surface
+            # (bug-hunt4 team 14). A missing module fails loudly by name.
+            go mod verify
+            # 两个架构并行编译。
+            #
+            # 串行的时候这一步占整个 job 的绝大部分，而两台机器之间没有共享
+            # 状态：GOARCH 不同，产物不同，Go 的 build cache 是文件锁保护的，
+            # 两个进程各写各的条目。并行之后总时长从"两次之和"变成"较慢的那次"。
+            # 关掉 C 侧的 AVX。
+            #
+            # Go 的运行时自带一段 C 代码，x_cgo_sigaction 就在里面。它在装信号
+            # 处理器时调 memset 清零一个结构体，而 gcc 会把这两行向量化成 vpxor
+            # ——一条 AVX 指令，编译期就焊进产物里了。
+            #
+            # 于是加载顺序是：dlopen → Go 运行时初始化 → 装信号处理器 → 第一条
+            # vpxor → 没有 AVX 的机器直接 SIGILL。隧道代码一行都没跑到。
+            #
+            # GODEBUG 和 GOAMD64 都救不了这一条：它们管的是 Go 那一侧的代码生成
+            # 和运行时派发，管不到 C 编译器已经生成的指令。
+            #
+            # -march=x86-64 把目标降到 x86-64 基线（SSE2），-mno-avx/-mno-avx2
+            # 再显式排除两条向量路径。-maes 留着：AES-NI 是 2008 年后的 CPU 都有
+            # 的基线特性，QUIC 握手要用它，关掉会让隧道慢好几倍。
+            # CGO_CFLAGS 只给 x86 那一条，用 env 挂在命令上而不是 export。
+            #
+            # 之前把它写成 `CGO_CFLAGS=... go build ... &`，那个赋值在子 shell 里
+            # 也会被第二条命令继承——而 aarch64 的 gcc 不认识 -maes / -mno-avx，
+            # 直接报 unrecognized command-line option。
+            env CGO_ENABLED=1 CC=gcc \
+              CGO_CFLAGS="-O2 -march=x86-64 -maes -mno-avx -mno-avx2" \
+              go build -mod=readonly -buildmode=c-shared -o ../fetch-x86.so &
+            x86_pid=$!
+            env CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc GOARCH=arm64 \
+              go build -mod=readonly -buildmode=c-shared -o ../fetch-arm.so &
+            arm_pid=$!
+            # 两个都要等：先失败的那个决定结果，但不能让另一个变成孤儿进程
+            # 在后台继续吃 CPU。
+            status=0
+            wait "$x86_pid" || status=1
+            wait "$arm_pid" || status=1
+            exit "$status"
+          )
+          ls -l fetch-x86.so fetch-arm.so
+          # The launcher binds these by name; a rename has to fail here.
+          # Six, not three: cf_probe/cf_state are exported too
+          # (tunnelwrap/main.go:514,530) and the launcher may bind them,
+          # and cf_lasterr (main.go:451) is the diagnostic accessor.
+          nm -D --defined-only fetch-x86.so | grep -E ' (cf_start|cf_stop|cf_host|cf_probe|cf_state|cf_lasterr)$'
+          nm -D --defined-only fetch-arm.so | grep -E ' (cf_start|cf_stop|cf_host|cf_probe|cf_state|cf_lasterr)$'
+
+      - name: Scrub the tunnel module
+        # The same scrub the core gets in build.sh (scrub.py header: two
+        # things survive garble -tiny that must not ship -- .go.buildinfo and
+        # vendor markers). The fetch module is a Go c-shared library too, and
+        # it used to ship from a bare `go build` with no scrub step at all.
+        # Runs before the gate below; scrub only zeroes bytes, it does not
+        # touch code or the symbol table, so the gate still sees the same
+        # functions.
+        run: |
+          set -euo pipefail
+          python3 tools/scrub.py fetch-x86.so
+          python3 tools/scrub.py fetch-arm.so
+          python3 tools/check_binary_hygiene.py --credentials-only fetch-x86.so
+          python3 tools/check_binary_hygiene.py --credentials-only fetch-arm.so
+
+      - name: The tunnel module carries no AVX in its signal path
+        # 没有 AVX 的机器一加载就 SIGILL，原因是 Go 运行时自带的那段 C：
+        # x_cgo_sigaction 用 memset 清一个结构体，gcc 把它向量化成 vpxor，
+        # 编译期就焊进产物。加载时运行时第一件事就是装信号处理器，第一条
+        # vpxor 就炸，隧道代码一行都跑不到。
+        #
+        # 只查这一段，不查全文件。
+        #
+        # 全局数"v 开头的指令"会误伤：verr/verw 是 x86 的系统指令、不是 AVX，
+        # 而别的库里合法使用 AVX 也不会崩——它们有运行时 CPUID 检测，走不到
+        # 那条路径。把所有 AVX 都禁掉等于让整个产物降到 SSE2，代价是真实存在的。
+        # 真正致命的只有"在 CPUID 检测之前就执行"的那部分，而 C 代码就是这样。
+        #
+        # 判据：C 编译器生成的、位于 cgo 信号处理函数里的 VEX 编码指令必须为零。
+        #
+        # 实现在 tools/gate_cgo_avx.sh（核心的 build.sh 用同一份）：它按 VEX
+        # 编码本身判断（首操作码字节是 0xc4/0xc5），而不是按助记符拼写。
+        # 旧写法 `$2 ~ /^v[a-z]/` 是错的——objdump 输出里 $2 是操作码字节，
+        # 永远不是助记符，门禁对旧的坏产物静默放行。按编码判断还多抓一条
+        # BMI2 的 shlx（同样是 VEX 编码），也不误伤 verr/verw。
+        run: |
+          set -euo pipefail
+          bash tools/gate_cgo_avx.sh fetch-x86.so
+
+      - name: Seal both variants
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          # The key is generated per build and shipped in the settings file,
+          # not compiled into the launcher.
+          #
+          # A 64-hex literal in app.py is the one line that says "these .so
+          # files are encrypted and something here decrypts them" -- it survives
+          # every other measure, because a reader only has to look at the top of
+          # the file. Generating it here means the launcher carries no key at
+          # all, and the artifacts are sealed under a value that exists only in
+          # the settings file (sealed) and in this run's logs (masked).
+          MASTER=$(python3 -c "import secrets; print(secrets.token_hex(32))")
+          echo "::add-mask::$MASTER"
+          printf '%s' "$MASTER" > module-master.hex
+          for a in x86 arm; do
+            python3 tools/seal_module.py --in "fetch-$a.so" --out "fetch-$a.bin" \
+              --master-hex "$MASTER" --container zip
+          done
+          cp fetch-x86.so net-x86.so
+          cp fetch-arm.so net-arm.so
+          rm -f fetch-x86.so fetch-arm.so
+          ls -l *.bin net-*.so
+          # The release job needs this same key to seal the loaders and to
+          # write default.c7, so it has to travel between jobs -- but never
+          # as a plaintext file in artifact storage next to the ciphertext
+          # it unlocks (that used to be module-master.hex, kept 90 days).
+          # It travels as module-master.c7 instead: the same markerless seal the
+          # release job already uses for default.c7, under the same constant
+          # key (sha256("runtime-config-seal-v1")). That is obfuscation, not
+          # encryption -- anyone who can read this workflow can unseal it,
+          # exactly as they can unseal default.c7 -- but the plaintext key no
+          # longer sits in Actions storage, and the comment above ("exists
+          # only in the settings file and in this run's logs") becomes true
+          # for the artifact store. module-master.hex stays on this runner
+          # only, for the smoke step below.
+          python3 - "$MASTER" <<'PY'
+          import base64, hashlib, os, sys
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          key = hashlib.sha256(b"runtime-config-seal-v1").digest()
+          body = sys.argv[1].encode()
+          nonce = os.urandom(12)
+          blob = AESGCM(key).encrypt(nonce, body, None)
+          out = nonce + blob
+          with open("module-master.c7", "wb") as fh:
+              fh.write(out)
+          PY
+          ls -l module-master.c7
+
+      - name: Smoke the sealed module in this process
+        run: |
+          set -euo pipefail
+          # The key is not in the launcher any more: it is generated per build
+          # and shipped in the settings file. This step hands it over the way a
+          # deployment does, through the environment, so the loader path it
+          # exercises is the one that runs in production.
+          export MODULE_KEY="$(cat module-master.hex)"
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "launcher/python/classic")
+          import app
+          lib = app.open_module("fetch-x86.bin", name="fetch")
+          for sym in ("cf_start", "cf_stop", "cf_host"):
+              getattr(lib, sym)
+          print("sealed module -> dlopen: symbols present")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          retention-days: 1
+          compression-level: 0
+          name: helpers
+          if-no-files-found: error
+          path: |
+            fetch-x86.bin
+            fetch-arm.bin
+            net-x86.so
+            net-arm.so
+            module-master.c7
+
+  release:
+    name: Publish Release
+    # ttl180 is here so a failed TTL test blocks the release even though it
+    # runs in parallel with the build: nothing ships with a failed gate.
+    needs: [crypto, build, e2e, so, ttl180]
+    # Serialize releases for one ref: two runs uploading to `latest` at once
+    # would interleave per file (last writer wins), and the pack step that
+    # follows would then point at whichever run published last, not
+    # necessarily the newest. The workflow-level cancel already bounds this,
+    # but it lands asynchronously; the queue makes the order deterministic.
+    # cancel-in-progress stays false here on purpose: a queued release waits
+    # for the running one instead of cancelling it mid-upload.
+    concurrency:
+      # 与 launcher.yml 的 release 分组并行：两边同抢 latest
+      # 时串行，绝不交错上传。
+      group: latest-release-main
+      cancel-in-progress: false
+    # Every variant publishes on main.
+    #
+    # This used to skip the release when the tunnel was disabled, on the theory
+    # that such a build "cannot open a tunnel at all". That is no longer true:
+    # the tunnel module is built by the `so` job whatever the checkbox says, and
+    # `enable_argo` only sets the compiled default for TUNNEL_ENABLE. A
+    # no-tunnel build is the normal case now -- the tunnel is opt-in -- so
+    # gating the release on it would mean nothing ever shipped.
+    # 只发布 push 构建：手动 dispatch 是定制构建，产物只留 artifact，
+    # 绝不覆盖公开 latest/pack（秘密输入已删，这里再加一道事件门）。
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('tools/requirements-ci.txt') }}
+
+      - name: Release freshness (old run must not downgrade)
+        id: fresh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/release_freshness.py main.yml
+
+      # packed-* 含 loader+clean（segments 落在 artifacts/work/ 下，
+      # 发布清单不取它，无害）。
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: packed-*
+          path: artifacts
+          merge-multiple: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: plain-*
+          path: artifacts
+          merge-multiple: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: helpers
+          path: artifacts
+
+      - name: Release freshness recheck (TOCTOU before latest)
+        id: fresh2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_freshness.py main.yml
+
+      - name: Publish Release
+        if: steps.fresh.outputs.fresh == 'true' && steps.fresh2.outputs.fresh == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The loader gets the same seal as the modules: every artifact that a
+          # launcher pulls is an opaque blob, plain objects are development
+          # leftovers that stay out of the release.
+          python3 -m pip install --quiet --only-binary=:all: --require-hashes -r tools/requirements-ci.txt
+          # The per-build key arrives as module-master.c7 (sealed under the
+          # constant runtime-config-seal-v1 key -- see the `so` job): never as
+          # a plaintext hex file, so no plaintext key is ever stored in
+          # Actions artifact storage next to the ciphertext it unlocks.
+          MASTER=$(python3 - <<'PY'
+          import base64, hashlib
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          raw = open("artifacts/module-master.c7", "rb").read()
+          # Markerless raw blob; the legacy enc:v1: form still reads
+          # so an artifact from an older run does not break the chain.
+          if raw.startswith(b"enc:v1:"):
+              blob = base64.b64decode(raw[len(b"enc:v1:"):])
+          else:
+              blob = raw
+          nonce, ct = blob[:12], blob[12:]
+          key = hashlib.sha256(b"runtime-config-seal-v1").digest()
+          print(AESGCM(key).decrypt(nonce, ct, None).decode())
+          PY
+          )
+          python3 tools/seal_module.py --in artifacts/librt-x86.so \
+            --out artifacts/cache-x86.bin --master-hex "$MASTER" --container zip
+          python3 tools/seal_module.py --in artifacts/librt-arm.so \
+            --out artifacts/cache-arm.bin --master-hex "$MASTER" --container zip
+          cp artifacts/librt-x86.so artifacts/engine-x86.so
+          cp artifacts/librt-arm.so artifacts/engine-arm.so
+          rm -f artifacts/librt-x86.so artifacts/librt-arm.so artifacts/module-master.c7
+
+          # The settings file carries the key the containers are sealed under.
+          # It is sealed itself (markerless, the same scheme the runtime uses for
+          # its config), so the launcher reads it at boot and a `cat` shows a
+          # base64 blob. Shipping it beside the artifacts is what removes the
+          # key from the launcher source.
+          python3 - "$MASTER" "${{ inputs.enable_argo }}" <<'PY'
+          import base64, hashlib, os, sys
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          key = hashlib.sha256(b"runtime-config-seal-v1").digest()
+          body = "CODEC_KEY=%s\n" % sys.argv[1]
+          # The tunnel default travels with the key.
+          #
+          # enable_argo is compiled into the core, so the core knows about
+          # it and the launcher does not -- and the launcher is what decides
+          # whether the 17 MB tunnel module is fetched at all. Writing the
+          # same flag here is what makes the two agree. A push build has no
+          # inputs, so the argument is empty and nothing is written.
+          argo = (sys.argv[2] if len(sys.argv) > 2 else "").strip().lower()
+          if argo == "true":
+              body += "TUNNEL_ENABLE=1\n"
+          elif argo == "false":
+              body += "OFFLINE_MODE=true\n"
+          body = body.encode()
+          nonce = os.urandom(12)
+          blob = AESGCM(key).encrypt(nonce, body, None)
+          out = nonce + blob
+          with open("artifacts/default.c7", "wb") as fh:
+              fh.write(out)
+          PY
+
+          ls -l artifacts
+          for f in artifacts/*.so; do
+            python3 tools/check_binary_hygiene.py --credentials-only "$f"
+          done
+          # Publish by updating `latest` in place, never by deleting it first.
+          #
+          # The old order was delete-then-create: if the create failed (or the
+          # run was cancelled mid-release -- concurrency cancel-in-progress
+          # can do exactly that), `latest` was simply gone, and every
+          # launcher fell back to whatever it had cached. Uploading with
+          # --clobber instead leaves the release and its tag standing at all
+          # times: a run that dies mid-upload leaves a present release with
+          # possibly mixed old/new assets, and the next run heals it by
+          # uploading again. Re-running the job is the recovery path, and it
+          # is idempotent.
+          if gh release view latest >/dev/null 2>&1; then
+            echo "latest exists: updating its assets in place"
+          else
+            # First run ever: create the (empty) release, assets follow below.
+            gh release create latest --title "runtime latest" \
+              --notes "obfuscated runtime artifacts; default.c7 carries the container key." \
+              || gh release view latest >/dev/null
+          fi
+          # Upload one file at a time, with retries. --clobber deletes the
+          # old asset before uploading the new one, so a failed upload would
+          # leave that file missing from the release (gh's own warning); a
+          # retry usually restores it, and if all three attempts fail the
+          # step fails here -- before the pack step runs -- so the pack keeps
+          # pointing at the previous, complete release.
+          for f in artifacts/cache-x86.bin artifacts/cache-arm.bin \
+                   artifacts/fetch-x86.bin artifacts/fetch-arm.bin \
+                   artifacts/engine-x86.so artifacts/engine-arm.so \
+                   artifacts/clean-x86.so artifacts/clean-arm.so \
+                   artifacts/net-x86.so artifacts/net-arm.so \
+                   artifacts/plain-x86.so artifacts/plain-arm.so \
+                   artifacts/default.c7; do
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release upload latest "$f" --clobber; then
+                ok=1
+                break
+              fi
+              echo "upload of $f failed (attempt $attempt/3), retrying..."
+              sleep 5
+            done
+            if [ "$ok" != "1" ]; then
+              echo "::error::upload of $f failed after 3 attempts; the pack was NOT updated"
+              exit 1
+            fi
+          done
+          gh release edit latest --notes "obfuscated runtime artifacts; default.c7 carries the container key."
+
+      # The launcher only ever names the pack repository, never this one, so the
+      # artifacts have to end up there. Doing it here rather than by hand means a
+      # release is complete when the run is green -- there is no second step to
+      # forget, and no window where the pack points at digests that no longer
+      # match what was just built.
+      # A missing EDGE_TOKEN is a known hang with an established
+      # workaround (manual pack sync; e.g. big mouse syncs
+      # edge-kit-xl by hand), so it must NOT turn every Build red:
+      # the release assets are already uploaded. It is not silent
+      # either -- a ::warning:: plus a conspicuous ❌ step summary
+      # declare the pack NOT updated and manual sync required,
+      # then the step succeeds. With a token present, a publish
+      # failure below still fails the run for real. A missing
+      # MANIFEST_SIGNING_KEY is different: publish_pack.py decides
+      # by tools/signing_policy.json (declared empty-key period
+      # publishes unsigned with a summary warning; required or a
+      # previously signed pack refuses).
+      - name: Release freshness recheck (TOCTOU before pack)
+        id: fresh3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_freshness.py main.yml
+
+      - name: Publish to the pack repository
+        id: pack
+        if: steps.fresh.outputs.fresh == 'true' && steps.fresh3.outputs.fresh == 'true'
+        env:
+          EDGE_TOKEN: ${{ secrets.EDGE_TOKEN }}
+          MANIFEST_SIGNING_KEY: ${{ secrets.MANIFEST_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${EDGE_TOKEN:-}" ]; then
+            echo "::warning::EDGE_TOKEN is not configured; pack NOT updated (launchers keep fetching the previous pack); manual pack sync required"
+            echo "Release assets are uploaded. Sync the pack repository manually, or configure the EDGE_TOKEN secret and re-run."
+            {
+              echo "### ❌ pack 未更新：EDGE_TOKEN 未配置，需手动同步"
+              echo ""
+              echo "release 资产已上传，但 pack 仓未同步，启动器仍拉旧包。本步骤不拖红 Build——请手动同步 pack 仓，或配置 EDGE_TOKEN secret 后重跑。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "pack_synced=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! python3 tools/publish_pack.py --src artifacts; then
+            echo "::error::publish to the pack repository failed; the pack was NOT updated"
+            exit 1
+          fi
+          echo "pack_synced=true" >> "$GITHUB_OUTPUT"
+
+      # Machine-readable receipt, uploaded last so it can record the
+      # pack outcome. Absent receipt = release did not finish; three-
+      # repo sync and device acceptance reconcile against this file,
+      # not against chat memory (group14).
+      - name: Publish release receipt
+        if: steps.fresh.outputs.fresh == 'true' && steps.fresh3.outputs.fresh == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACK_SYNCED: ${{ steps.pack.outputs.pack_synced }}
+        run: |
+          set -euo pipefail
+          python3 tools/release_receipt.py build --src artifacts \
+            --out artifacts/release-manifest.json \
+            --commit "${{ github.sha }}" --run-id "${{ github.run_id }}" \
+            --pack-synced "${PACK_SYNCED:-unknown}"
+          gh release upload latest artifacts/release-manifest.json --clobber
