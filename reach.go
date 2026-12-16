@@ -687,9 +687,11 @@ func (s *runtimeState) connectorSoftOffBlocked() bool {
 }
 
 // connectorInitialStart is the thin connector manager's boot
-// decision, extracted so the TUNNEL_MODE=off matrix is testable.
+// decision: the derived form is the only gate, so the offline
+// launcher form (no connector exists) never initial-starts one
+// even when the tunnel switch itself is on.
 func (s *runtimeState) connectorInitialStart() bool {
-	return (s.tunnelRequested() || s.currentForm().wantConnector) &&
+	return s.currentForm().wantConnector &&
 		!s.tunnelIntent().offline && !s.connectorSoftOffBlocked()
 }
 
@@ -698,6 +700,16 @@ func (s *runtimeState) connectorInitialStart() bool {
 // is configured. A running connector publishes its temporary
 // hostname into PUBLIC_HOST; configuredRelayValue blanks that,
 // so a quick tunnel alone does not count as a pair.
+// relayPairComplete is the DecideTunnel pair fact: token AND
+// fixed hostname. A half pair is a quick tunnel, so the
+// supervisor must not report or trial it as fixed. Configured
+// (console/settings) values are read, not the live environ the
+// fallback path clears, so the episode fingerprint is stable.
+func (s *runtimeState) relayPairComplete() bool {
+	return s.configuredRelayValue("TUNNEL_SECRET") != "" &&
+		relayHostCandidate(s.configuredRelayValue("PUBLIC_HOST"), false) != ""
+}
+
 func (s *runtimeState) relayPairSet() bool {
 	// A temp hostname in any spelling is the running (or a
 	// previous) connector's output, not a configured pair
@@ -1335,16 +1347,22 @@ func (s *runtimeState) driveConnector(f reachForm, in reachFormInput, pairCleare
 		r.mu.Lock()
 		r.connectorMayRun = true
 		r.mu.Unlock()
-		if pairCleared && !in.intent.requested {
-			// The pair was the tunnel's credential and the
-			// form still wants a connector for another
-			// reason (NODE_WS=on): restart it onto the
-			// quick tunnel. adminSave only restarts when
-			// tunnelRequested() still holds, which a clear
-			// makes false, so without this the old fixed
-			// token/domain stayed online indefinitely.
+		if pairCleared {
+			// The fixed pair was cleared and the form still
+			// wants a connector (default three-node form,
+			// explicit switch, or NODE_WS=on): restart it
+			// onto the quick tunnel. Without this the old
+			// fixed token/domain stayed online indefinitely.
 			// The stale fixed domain must not be adopted
 			// back while the quick one registers.
+			// Clear the live environ pair too: a refresh
+			// racing this transition must not re-adopt the
+			// dead fixed hostname from the environ residue
+			// republishConfiguredFixedHost mirrored there.
+			publishRelayEnv(map[string]string{
+				"TUNNEL_SECRET": "",
+				"PUBLIC_HOST":   "",
+			})
 			s.mu.Lock()
 			s.tunnelUp = false
 			s.argoDomain = ""
@@ -1936,11 +1954,19 @@ func (s *runtimeState) connectorWatchdog() {
 	in := s.currentFormInput()
 	r := s.reach()
 	now := r.now()
+	r.mu.Lock()
+	fixedFallback := r.fixedFallback
+	r.mu.Unlock()
 	desired := connectorDesired{
-		Want:      f.wantConnector,
-		HardOff:   in.intent.offline || in.intent.explicitOff,
-		Pair:      s.relayPairSet(),
-		Proto:     s.getEnv("CDN_PROTOCOL", "http2"),
+		Want:    f.wantConnector,
+		HardOff: in.intent.offline || in.intent.explicitOff,
+		// Complete pair only (half pair = quick). Once the
+		// fixed trial has fallen back, keep Pair true for
+		// this episode: the fallback clears the live pair
+		// from the environ, and flipping Pair would reset
+		// the episode and resurrect the dead fixed trial.
+		Pair:      s.relayPairComplete() || fixedFallback,
+		Proto:     tunnelInputFromEnv(s.configValue, false).Protocol,
 		ConfigKey: s.connectorConfigKey(),
 	}
 	s.mu.RLock()

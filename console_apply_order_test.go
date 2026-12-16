@@ -100,9 +100,10 @@ func TestConsoleWSApplyOnDrivesRestart(t *testing.T) {
 	})
 }
 
-// A node switch that stops the connector answers 200 first;
-// the off signal follows after the delay.
-func TestConsoleNodeStopConnectorResponseFirst(t *testing.T) {
+// Turning the WS node off under the default tunnel keeps
+// the connector for the panel (panelOnly): ordinary 303,
+// no connector stop signal, entrance does not move.
+func TestConsoleNodeStopKeepsPanelConnector(t *testing.T) {
 	s := reachTestState(t)
 	defer s.stopUDPHeartbeat()
 	setReachEnv(s, "NODE_WS", "on")
@@ -120,19 +121,15 @@ func TestConsoleNodeStopConnectorResponseFirst(t *testing.T) {
 	resp := driftRespond(t, s, "POST", secret+"/reach", "192.0.2.70:1",
 		map[string]string{"Cookie": cookie},
 		"csrf="+csrf+"&action=node&proto=ws&value=off")
-	if !strings.Contains(statusLine(resp), " 200 ") {
-		t.Fatalf("ws off stopping connector = %q, want 200 intermediate", statusLine(resp))
-	}
-	head, _, _ := strings.Cut(resp, "\r\n\r\n")
-	if strings.Contains(head, "Location:") {
-		t.Fatalf("connector-stop redirects to dying entrance:\n%s", head)
+	if !strings.Contains(statusLine(resp), " 303 ") {
+		t.Fatalf("ws off keeping panel connector = %q, want 303", statusLine(resp))
 	}
 	if got := relayWantBody(path); got != "on sentinel\n" {
-		t.Fatalf("off signal landed before response flush: %q", got)
+		t.Fatalf("connector signalled on ws-off: %q", got)
 	}
-	reachPoll(t, "delayed off signal", func() bool {
-		return strings.HasPrefix(relayWantBody(path), "off")
-	})
+	if f := s.currentForm(); f.role != rolePanelOnly || !f.wantConnector || f.runWS {
+		t.Fatalf("form after ws off = %+v, want panelOnly+connector", f)
+	}
 }
 
 // Ordinary node switch keeps the 303 and still applies.

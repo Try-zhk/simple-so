@@ -163,11 +163,15 @@ func TestApplyHealManualApplyRestarts(t *testing.T) {
 	}
 }
 
-// No tunnel intent: a no-change save and a manual apply
-// must not resurrect the connector, whatever the verdict.
+// No tunnel intent (explicit switch-off / offline; the
+// unset switch is default-on intent now): a no-change save
+// and a manual apply must not resurrect the connector,
+// whatever the verdict.
 func TestApplyHealNoIntentNoMisfire(t *testing.T) {
 	for name, setup := range map[string]func(*runtimeState){
-		"no-intent": func(s *runtimeState) {},
+		"switch-off": func(s *runtimeState) {
+			setReachEnv(s, "TUNNEL_ENABLE", "0")
+		},
 		"explicit-off": func(s *runtimeState) {
 			setReachEnv(s, "TUNNEL_ENABLE", "0")
 			setReachEnv(s, "NODE_WS", "on")

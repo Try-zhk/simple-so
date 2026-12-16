@@ -45,10 +45,10 @@ func bugfix2Poll(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timeout waiting for %s", what)
 }
 
-// Clearing the pair that was the tunnel's only reason must
-// notify the connector off even though it was launcher-owned
-// (started=false), and must drop the dead domain.
-func TestBugfix2ClearPairNotifiesOff(t *testing.T) {
+// Clearing the fixed pair falls back to the default quick
+// tunnel: restart the connector off the dead credential and
+// drop the dead domain; the form still wants a connector.
+func TestBugfix2ClearPairRestartsQuick(t *testing.T) {
 	bugfix2RestoreLinkFail(t)
 	s := reachTestState(t)
 	r := s.reach()
@@ -72,28 +72,20 @@ func TestBugfix2ClearPairNotifiesOff(t *testing.T) {
 	s.envOverrides["PUBLIC_HOST"] = ""
 	s.mu.Unlock()
 	f := s.applyForm(true)
-	if f.role != roleOff || f.wantConnector {
-		t.Fatalf("cleared form = %+v, want roleOff", f)
+	if f.role != roleNodePanel || !f.wantConnector {
+		t.Fatalf("cleared form = %+v, want roleNodePanel+connector", f)
 	}
-	if len(actions) != 1 || actions[0] != "off" {
-		t.Fatalf("connector actions = %v, want [off]", actions)
+	if len(actions) != 1 || actions[0] != "restart" {
+		t.Fatalf("connector actions = %v, want [restart]", actions)
 	}
 	s.mu.RLock()
 	disabled, up, domain := s.disableArgo, s.tunnelUp, s.argoDomain
 	s.mu.RUnlock()
-	if !disabled || up || domain != "" {
+	if disabled || up || domain != "" {
 		t.Fatalf("stale link state disabled=%v up=%v domain=%q", disabled, up, domain)
 	}
 	if !s.relayPairCleared() {
 		t.Fatal("pair-cleared sticky gate not set")
-	}
-	// A staggered/stale thin-manager "on" must not resurrect it.
-	clearTunnelIntentEnv(t)
-	fake := &fakeNetPlugin{}
-	m := &netManager{s: s, load: func() (netPlugin, string) { return fake, "" }}
-	m.apply("on")
-	if fake.started != 0 {
-		t.Fatalf("cleared tunnel resurrected, started=%d", fake.started)
 	}
 }
 
@@ -142,11 +134,11 @@ func TestBugfix2ClearPairStaleAdoptDoesNotResurrect(t *testing.T) {
 	s.envOverrides["PUBLIC_HOST"] = ""
 	s.mu.Unlock()
 	f := s.applyForm(true)
-	if f.role != roleOff || f.wantConnector {
-		t.Fatalf("cleared form = %+v, want roleOff", f)
+	if f.role != roleNodePanel || !f.wantConnector {
+		t.Fatalf("cleared form = %+v, want roleNodePanel+connector", f)
 	}
-	if len(actions) != 1 || actions[0] != "off" {
-		t.Fatalf("connector actions = %v, want [off]", actions)
+	if len(actions) != 1 || actions[0] != "restart" {
+		t.Fatalf("connector actions = %v, want [restart]", actions)
 	}
 	close(release)
 	// Flush: a synchronous refresh queues behind the parked one
@@ -155,7 +147,7 @@ func TestBugfix2ClearPairStaleAdoptDoesNotResurrect(t *testing.T) {
 	s.mu.RLock()
 	disabled, up, domain := s.disableArgo, s.tunnelUp, s.argoDomain
 	s.mu.RUnlock()
-	if !disabled || up || domain != "" {
+	if disabled || up || domain != "" {
 		t.Fatalf("stale adopt resurrected link state disabled=%v up=%v domain=%q",
 			disabled, up, domain)
 	}

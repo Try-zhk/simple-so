@@ -266,12 +266,12 @@ func TestBugfix7TunnelModeOnlyTakesOwnership(t *testing.T) {
 		t.Fatalf("unrelated save stripped console mode:\n%s", plain)
 	}
 	// Simple logic: saved mode=off is stock config, ignored;
-	// with no switch/pair the tunnel is simply not requested.
+	// with no switch/pair the default quick tunnel runs.
 	if s.tunnelIntent().explicitOff {
 		t.Fatal("console mode=off still explicit off")
 	}
-	if s.tunnelIntent().requested {
-		t.Fatal("mode=off alone requested tunnel without switch")
+	if !s.tunnelIntent().requested {
+		t.Fatal("mode=off alone suppressed the default tunnel")
 	}
 }
 

@@ -286,7 +286,7 @@ func TestBugfix3BReachStoppedGates(t *testing.T) {
 }
 
 // First-sample race: boot seed makes a later clear visible
-// as a transition that writes off.
+// as a transition that restarts onto the quick tunnel.
 func TestBugfix3BPairSeedFirstSample(t *testing.T) {
 	s := reachTestState(t)
 	setReachEnv(s, "TUNNEL_SECRET", "tok-value")
@@ -300,12 +300,12 @@ func TestBugfix3BPairSeedFirstSample(t *testing.T) {
 	s.applyForm(true)
 	found := false
 	for _, a := range actions {
-		if a == "off" {
+		if a == "restart" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("clear after seed wrote no off, actions=%v", actions)
+		t.Fatalf("clear after seed wrote no restart, actions=%v", actions)
 	}
 }
 
