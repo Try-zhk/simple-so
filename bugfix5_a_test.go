@@ -438,6 +438,7 @@ func TestBugfix5PairClearExplicitOffNoPin(t *testing.T) {
 		t.Fatalf("explicit-off pair clear pinned tunnel on:\n%s", plain)
 	}
 
+	bugfix5Unset(t, "TUNNEL_ENABLE")
 	s2 := bugfix3State(t, map[string]string{
 		"TUNNEL_MODE":   "off",
 		"TUNNEL_SECRET": "fixed-token-123", "PUBLIC_HOST": "fixed.example.com",

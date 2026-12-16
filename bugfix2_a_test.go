@@ -246,7 +246,7 @@ func TestBugfix2PersistPreservesLayerAndTombstones(t *testing.T) {
 	if strings.Contains(plain, "NOTIFY_NAME") {
 		t.Fatalf("deleted key survived:\n%s", plain)
 	}
-	for _, want := range []string{"TUNNEL_SECRET=\n", "PUBLIC_HOST=\n", "TUNNEL_MODE=\n", "RELAY_CONSOLE=1"} {
+	for _, want := range []string{"TUNNEL_SECRET=\n", "PUBLIC_HOST=\n", "RELAY_CONSOLE=1"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("tombstone %q missing:\n%s", want, plain)
 		}

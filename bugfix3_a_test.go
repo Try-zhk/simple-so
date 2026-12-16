@@ -133,8 +133,8 @@ func TestBugfix3TunnelModeTombstoneSurvives(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := bugfix2SettingsPlain(t, s, "")
-	if !strings.Contains(plain, "TUNNEL_MODE=\n") {
-		t.Fatalf("TUNNEL_MODE tombstone stripped without relay ownership:\n%s", plain)
+	if strings.Contains(plain, "TUNNEL_MODE=") {
+		t.Fatalf("retired TUNNEL_MODE persisted:\n%s", plain)
 	}
 }
 

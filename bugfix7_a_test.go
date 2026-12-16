@@ -193,7 +193,7 @@ func TestBugfix7HealBurnedAndHardSwitches(t *testing.T) {
 		"ACCESS_TOKEN_BURNED=" + burned,
 		"ACCESS_TOKEN_PANEL_FP=" + tokenFingerprint("old-panel-1"),
 		"NOTIFY_LAST_SIG=sig-abc", "NOTIFY_LAST_AT=1765000000",
-		"OFFLINE_MODE=1", "TUNNEL_MODE=off",
+		"OFFLINE_MODE=1",
 	} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("heal lost %q:\n%s", want, plain)
@@ -252,10 +252,6 @@ func TestBugfix7TunnelModeOnlyTakesOwnership(t *testing.T) {
 		"TUNNEL_MODE": {"off"},
 	}); err != nil {
 		t.Fatal(err)
-	}
-	plain := bugfix2SettingsPlain(t, s, "")
-	if strings.Contains(plain, "TUNNEL_MODE=") {
-		t.Fatalf("retired mode persisted:\n%s", plain)
 	}
 	if err := s.persistAdminSettings(map[string]string{"SIM_LEVEL": "quiet"}); err != nil {
 		t.Fatal(err)
