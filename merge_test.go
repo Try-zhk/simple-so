@@ -496,20 +496,21 @@ func TestEngineStartsWithoutCert(t *testing.T) {
 	if s.realityHandler() == nil {
 		t.Fatalf("VLESS inbound handler missing after engine start")
 	}
-	// Pin down *who* could be listening, not just that the port
-	// answers: the engine must not record a live HY2 inbound, and
-	// this state's standalone heartbeat must not have bound either
-	// (startEmbeddedEngine alone never syncs it; in production the
-	// applyForm/watcher path binds it as the intended degraded
-	// fallback, which is a different test's subject).
+	// Pin down *who* is listening, not just that the port
+	// answers: the engine must not record a live HY2 inbound,
+	// and the settled game-only owner binds the standalone
+	// heartbeat as the intended degraded fallback (event-driven
+	// convergence in startEmbeddedEngine; the watcher is only
+	// the bind-failure retry). What answers on the port is the
+	// game heartbeat, never HY2.
 	if s.hy2LiveForHeartbeat() {
 		t.Fatalf("engine records a live HY2 inbound without a certificate")
 	}
-	if s.heartbeatListening() {
-		t.Fatalf("standalone heartbeat bound HY2 UDP port %d during engine start without a certificate", s.hy2Port)
+	if !s.heartbeatListening() {
+		t.Fatalf("standalone heartbeat did not bind UDP port %d as the game-only fallback without a certificate", s.hy2Port)
 	}
-	if udpListening(t, s.hy2Port) {
-		t.Fatalf("HY2 UDP port %d is listening without a certificate", s.hy2Port)
+	if plan := s.currentUDPPlan(); plan.owner != udpOwnerGameOnly || !plan.settled {
+		t.Fatalf("UDP owner plan = %v settled=%v, want settled game-only", plan.owner, plan.settled)
 	}
 }
 

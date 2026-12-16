@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('crypto'), fs = require('fs'), http = require('http'), https = require('https'), net = require('net'), path = require('path');
 const hex = (n) => [...crypto.randomBytes(n)].map((b) => b.toString(16).padStart(2, '0')).join('');
-const HTML = 'text/html; charset=utf-8', PUB = PUB, J = JSON.stringify, log = console.log;
+const HTML = 'text/html; charset=utf-8', PUB = { 'Cache-Control': 'public, max-age=86400' }, J = JSON.stringify, log = console.log;
 const UPDATE_URL = process.env.DRIFTLINE_UPDATE_URL || process.env.ASSET_BASE || 'https://raw.githubusercontent.com/atryhk/edge-kit/main/pykit/assets/lib';
 const ASSET_BASE = UPDATE_URL;
 // 与引擎同表同序同解析，只认这一个端口。
