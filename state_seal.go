@@ -24,7 +24,9 @@ import (
 //
 //	.c1  TLS certificate        PEM, harmless on its own
 //	.c2  TLS private key        PEM -- the key for every TLS session
-// driftline-cache.db  engine cache (legacy name .c3)
+// driftline-cache.db  launcher's verified-engine cache; the old
+//                     numbered cache (.c3) retires to
+//                     driftline-cache-legacy.db and is never opened
 //	.c4  instance UUID          the identity every node and every client uses
 //	.c5  reality state          the reality keypair plus the short id and
 //	                            spider path from every subscription (state.dat)
@@ -248,7 +250,7 @@ func trailingNewlineCandidates(raw []byte) [][]byte {
 // file from a build that predates sealing. Every such format is text: a PEM
 // block (.c1/.c2), a UUID line (.c4), or "# state v1" plus a base64 line
 // (.c5). The engine cache is binary but never passes through here --
-// the engine opens it directly and it is not sealed.
+// it is the launcher's verified-engine copy and it is not sealed.
 //
 // This is the damaged-vs-plaintext discriminator now that sealed files carry
 // no marker. A sealed blob that fails its tag check is random-looking
@@ -305,8 +307,8 @@ func unsealStateWithKey(blob, key []byte) ([]byte, bool) {
 // cycle has shipped, so the store is the only shape left).
 // Writes go to the store only; if the store write fails the fragment
 // write below is the fallback, so a read-only store never strands
-// identity. The engine cache (.c3) is not merged: the engine opens
-// it directly and low-memory mode disables it anyway.
+// identity. The old numbered cache (.c3) is not merged: nothing
+// opens it any more; retireLegacyCache renames it aside.
 // ---------------------------------------------------------------------------
 
 // The store is a JSON document, so it carries a .json name; the

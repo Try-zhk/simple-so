@@ -47,14 +47,7 @@ func TestConsoleReskinCoverage(t *testing.T) {
 	// 节点行：三行（合影直连关时按卡片计划隐藏直连行）、徽章、
 	// 快捷启停、三档 select、重启。
 	_, nodes, _ := s.reachConsoleParts("/x", "csrf")
-	showTCP, showUDP, _ := reachCardPlan(s)
-	rows := 1
-	if showTCP {
-		rows++
-	}
-	if showUDP {
-		rows++
-	}
+	rows := 3 // plain form: TCP + UDP + WS rows always
 	if got := strings.Count(nodes, `class="node-row"`); got != rows {
 		t.Errorf("node rows = %d, want %d", got, rows)
 	}
@@ -180,16 +173,12 @@ func TestTelegramCardBothEntrances(t *testing.T) {
 		"面板（隧道）:\n<pre>https://abc.trycloudflare.com/",
 		"节点:\n<pre>BASE64NODES</pre>",
 	}
-	if reachSubEndpoint(s) && reachDirectCap(s) {
+	{
 		wants = append(wants,
 			"订阅（直连）:\n<pre>http://203.0.113.9:25565/",
 			"token=tok123</pre>")
 	}
-	if reachSubEndpoint(s) {
-		wants = append(wants, "订阅（隧道）:\n<pre>https://abc.trycloudflare.com/")
-	} else if strings.Contains(card, "订阅（") {
-		t.Fatalf("account mode must not list subscription entrances:\n%s", card)
-	}
+	wants = append(wants, "订阅（隧道）:\n<pre>https://abc.trycloudflare.com/")
 	for _, want := range wants {
 		if !strings.Contains(card, want) {
 			t.Fatalf("TG card missing %q:\n%s", want, card)

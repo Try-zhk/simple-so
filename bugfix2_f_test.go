@@ -215,15 +215,10 @@ func TestBugfix2FHoneypotWithoutAccessToken(t *testing.T) {
 			hp != "decoy-token-123", rotated)
 	}
 
-	// No token at all: open subscription where an endpoint exists,
-	// the same 404 where account mode serves none.
+	// No token at all: the plain-form subscription endpoint is open.
 	resp = driftRespond(t, s, "GET", "/sub123", "192.0.2.50:1", nil, "")
-	if reachSubEndpoint(s) {
-		if !strings.Contains(statusLine(resp), " 200 ") {
-			t.Fatalf("open subscription = %q, want 200", statusLine(resp))
-		}
-	} else if !strings.Contains(statusLine(resp), " 404 ") {
-		t.Fatalf("account mode subscription = %q, want 404", statusLine(resp))
+	if !strings.Contains(statusLine(resp), " 200 ") {
+		t.Fatalf("open subscription = %q, want 200", statusLine(resp))
 	}
 }
 

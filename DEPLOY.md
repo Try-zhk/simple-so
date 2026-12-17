@@ -61,7 +61,7 @@ if [ -f requirements.txt ]; then pip install --disable-pip-version-check -U --pr
 └── .local/state/
     ├── .c1  TLS 证书         密封
     ├── .c2  TLS 私钥         密封
-    ├── driftline-cache.db  DNS 缓存         引擎自己的库，无凭据
+    ├── driftline-cache.db  引擎缓存         已验证引擎缓存（thin 启动器），无凭据
     ├── .c4  实例 UUID        密封
     ├── .c5  reality 密钥对   密封
     └── driftline.json        游戏排行榜（新部署为空，无种子分数）

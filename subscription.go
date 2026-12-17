@@ -289,21 +289,10 @@ func (s *runtimeState) refreshSubscription() string {
 	s.mu.RLock()
 	ip := s.serverIP
 	argo := s.argoDomain
-	argoLive := s.tunnelUp
-	inboundLive := s.argoInboundLive
 	cfIP := s.cfIP
 	cfPort := s.cfPort
-	disabled := s.disableArgo
 	certPin := s.certPin
 	s.mu.RUnlock()
-	reachFormNow := s.currentForm()
-
-	// The host can be restarted with the companion dropped while the
-	// runtime keeps running, so trust the config over the cached flag: it is
-	// a snapshot of what was true at boot.
-	if disabled || strings.TrimSpace(argo) == "" {
-		argoLive = false
-	}
 
 	// The connector can also die after boot, which is the case the startup
 	// check cannot see: tunnelUp was set true when the link was alive, and
@@ -323,21 +312,11 @@ func (s *runtimeState) refreshSubscription() string {
 		// (linkSuppressesRelay). Publication follows the tunnel;
 		// the resident inbound is left alone either way, so a
 		// connector that comes back republishes with no rebuild.
-		argoLive = false
 		s.mu.Lock()
 		s.tunnelUp = false
 		s.tunnelErr = reason
 		s.mu.Unlock()
 	}
-	if argoLive && !inboundLive {
-		// Tunnel live but the resident inbound has not bound yet
-		// (engine still building, or built without WS): withhold
-		// the node rather than advertise an entry nothing can
-		// receive. The next engine build binds it resident and
-		// its refresh publishes; no tunnel-driven rebuild.
-		argoLive = false
-	}
-
 	// A manual ingress address outranks the cached detected one,
 	// so editing it in the console takes effect on the next
 	// refresh without waiting for the probe ticker.
@@ -371,8 +350,17 @@ func (s *runtimeState) refreshSubscription() string {
 	}
 	asTag := s.asTagFor(ip)
 
+	// One publishable set for every surface: the subscription
+	// consumes reachPublishable instead of re-deriving its own
+	// gates (form pub flags + engine actuals + cert + the
+	// tunnelLiveNow verdict, config-dead refusals included).
+	// The hand-rolled copy here had already drifted -- it
+	// never consulted linkConfigDeadReason and relied on
+	// hardLinkFailure happening to contain the same words.
+	pubTCP, pubUDP, pubWS := s.reachPublishable()
+
 	var nodeReality, nodeHy2, nodeVmess string
-	if argo != "" && argoLive && reachFormNow.pubWS && s.wsEngineLiveOK() {
+	if argo != "" && pubWS {
 		// add is what the client dials; host and sni are the name it asks for.
 		//
 		// The two are not the same thing, and that is the point. The client
@@ -411,8 +399,7 @@ func (s *runtimeState) refreshSubscription() string {
 		nodeVmess = sProtoVmess + "://" + base64.StdEncoding.EncodeToString(jb)
 	}
 
-	engineBuilt, liveTCP, liveUDP, _, engineErr := s.engineActual()
-	if reachFormNow.pubTCP && engineLiveOK(engineBuilt, engineErr, liveTCP) {
+	if pubTCP {
 		nodeReality = fmt.Sprintf(
 			"%s://%s@%s:%d?encryption=none&flow=%s&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&spx=%%2F%s&type=tcp&headerType=none#%s",
 			sProtoVless, s.uuid, uriHost, advRealityPort, sFlowVision, s.realitySNI, s.publicKey, s.shortID, s.spx, s.tagName(sTagReality+"-main", asTag),
@@ -431,7 +418,7 @@ func (s *runtimeState) refreshSubscription() string {
 	// startEmbeddedEngine), and advertising a node for it would hand clients
 	// a handshake that can never succeed. certPin is only set for a pair
 	// that parses, so an empty pin means "no usable cert".
-	if reachFormNow.pubUDP && certPin != "" && engineLiveOK(engineBuilt, engineErr, liveUDP) {
+	if pubUDP {
 		hy2Params := fmt.Sprintf("sni=%s&alpn=h3", s.hy2SNI)
 		if s.hy2Obfs && s.hy2ObfsPwd != "" {
 			hy2Params += "&obfs=" + sObfsType + "&obfs-password=" + url.QueryEscape(s.hy2ObfsPwd)
@@ -466,8 +453,7 @@ func (s *runtimeState) refreshSubscription() string {
 		// still connects in NekoBox is a real-device check, not something
 		// this sandbox can settle (no UDP egress): re-import the
 		// subscription on the phone and connect the HY2 node.
-		allowInsecure := strings.ToLower(s.getEnv("UDP_LAX", "1"))
-		lax := allowInsecure == "1" || allowInsecure == "true" || allowInsecure == "yes" || allowInsecure == "on"
+		lax := envTruthy(s.getEnv("UDP_LAX", "1"))
 		if lax {
 			hy2Params += "&insecure=1"
 		}

@@ -219,9 +219,6 @@ func TestReachH3HalfPairDegradesNotBlocked(t *testing.T) {
 		setReachEnv(s, "TUNNEL_MODE", "fixed")
 		setReachEnv(s, "NODE_WS", "off")
 		tc.setup(s)
-		if got := s.fixedTunnelHalfPairReason(); got != "" {
-			t.Fatalf("%s half-pair = %q, want empty (degrades to quick)", tc.name, got)
-		}
 		if blocked := s.nodeBlockedReason("ws"); blocked != "" {
 			t.Fatalf("%s blocked reason = %q, want none", tc.name, blocked)
 		}
@@ -249,9 +246,6 @@ func TestReachH3HalfPairDegradesNotBlocked(t *testing.T) {
 	setReachEnv(s, "TUNNEL_MODE", "fixed")
 	setReachEnv(s, "TUNNEL_SECRET", "test-token")
 	setReachEnv(s, "PUBLIC_HOST", "fixed.example.test")
-	if got := s.fixedTunnelHalfPairReason(); got != "" {
-		t.Fatalf("complete pair half-pair = %q, want empty", got)
-	}
 	if blocked := s.nodeBlockedReason("ws"); blocked != "" {
 		t.Fatalf("complete pair blocked: %q", blocked)
 	}
@@ -279,5 +273,24 @@ func TestReachI4OutputCardLiveGate(t *testing.T) {
 	if out := s.consoleOutputCard(); !strings.Contains(out,
 		"fixed.example.test（固定域名，重启不变）") {
 		t.Fatalf("clean live output card not connected:\n%s", out)
+	}
+}
+
+// Panel honesty: a config-dead verdict only earns the
+// 配置已补齐 wording when the pair really is complete now;
+// with the pair still incomplete the card must say 未成对.
+func TestReachConfigDeadWordingMatchesPair(t *testing.T) {
+	s := h3LiveFormState(t)
+	t.Setenv("LINK_FAIL", "notoken")
+	_, nodes, status := s.reachConsoleParts("/x", "csrf")
+	if strings.Contains(nodes+status, "配置已补齐") ||
+		!strings.Contains(nodes+status, "未成对") {
+		t.Fatalf("incomplete pair claimed complete:\n%s\n%s", nodes, status)
+	}
+	setReachEnv(s, "TUNNEL_SECRET", "test-token")
+	setReachEnv(s, "PUBLIC_HOST", "fixed.example.test")
+	_, nodes, status = s.reachConsoleParts("/x", "csrf")
+	if !strings.Contains(nodes+status, "配置已补齐") {
+		t.Fatalf("complete pair not named complete:\n%s\n%s", nodes, status)
 	}
 }

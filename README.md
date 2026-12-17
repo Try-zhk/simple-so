@@ -411,7 +411,7 @@ direct 出站，以及配置里用到的两种 DNS 传输（udp / https）。
 ```
 .local/state/.c1   # 证书
 .local/state/.c2   # 私钥
-.local/state/driftline-cache.db   # cache
+.local/state/driftline-cache.db   # 引擎缓存（已验证引擎，thin 启动器）
 .local/state/.c4   # 实例身份
 .local/state/.c5   # reality 密钥
 ```

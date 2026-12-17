@@ -169,11 +169,11 @@ persist_simple.go
 persist_simple_test.go
 presence_ws.go
 presence_ws_test.go
+prev_cache_move_test.go
 ratelimit_loopback_test.go
 reach.go
 reach_admin.go
 reach_h3_pin_test.go
-reach_hooks.go
 reach_test.go
 registry.go
 relayws.go

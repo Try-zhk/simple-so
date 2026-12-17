@@ -123,8 +123,8 @@ func TestNotifyDefaultsAndEgressBlockedInTestForm(t *testing.T) {
 		"true": true, "1": true, "yes": true, "on": true,
 		"": false, "false": false, "0": false,
 	} {
-		if got := notifyEnvTruthy(v); got != want {
-			t.Fatalf("notifyEnvTruthy(%q) = %v, want %v", v, got, want)
+		if got := envTruthy(v); got != want {
+			t.Fatalf("envTruthy(%q) = %v, want %v", v, got, want)
 		}
 	}
 }

@@ -540,17 +540,10 @@ func (s *runtimeState) validManualSubPath(p string) bool {
 // "0"/"false"/"no"/"off" means the documented fixed default path;
 // "1"/"true"/"yes"/"on" means the derived per-deployment path.
 func subPathSeeded(raw string) (seeded, explicit bool) {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	switch v {
-	case "":
+	if strings.TrimSpace(raw) == "" {
 		return false, false
-	case "1", "true", "yes", "on":
-		return true, true
-	case "0", "false", "no", "off":
-		return false, true
-	default:
-		return false, true
 	}
+	return envTruthy(raw), true
 }
 
 // derivedSubPath is the opt-in (API_PATH_SEED=1) subscription path: the first 16 hex digits of

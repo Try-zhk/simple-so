@@ -129,9 +129,9 @@ func bugfix7WaitEngine(port, secs int) bool {
 }
 
 // P1: first install, transient boot failure, process killed
-// before live; the provisional .prev record must not be
+// before live; the provisional engine-cache record must not be
 // flushed by remember-manifest, so an UPDATE=0 restart (on
-// APP_PORT only) runs the verified .prev. Heying's signed
+// APP_PORT only) runs the verified cache. Heying's signed
 // index cannot be forged here: seed clean ENGINE + true
 // .prev with NO cache record and prove UPDATE=0 still runs
 // the unrecorded .prev candidate.
@@ -232,22 +232,26 @@ func TestBugfix7ThinPrevSurvivesTransientFailure(t *testing.T) {
 	cmd := run("DRIFTLINE_UPDATE_URL="+supply.URL+"/lib",
 		"FAKE_MODE=transient")
 	// Transient first boot fails; give it time to record the
-	// provisional .prev, then kill before any live boot.
+	// provisional engine cache, then kill before any live boot.
 	time.Sleep(8 * time.Second)
 	stop(cmd)
 	supply.Close()
-	prev, err := os.ReadFile(
-		filepath.Join(appDir, "driftline-engine.so.prev"))
+	prev, err := os.ReadFile(filepath.Join(appDir,
+		".local", "state", "driftline-cache.db"))
 	if err != nil {
-		t.Fatalf(".prev missing after transient failure: %v\n%s", err, dump())
+		t.Fatalf("engine cache missing after transient failure: %v\n%s", err, dump())
 	}
 	if sha256.Sum256(prev) != goodHash {
-		t.Fatal(".prev does not hold the verified engine")
+		t.Fatal("engine cache does not hold the verified engine")
+	}
+	if _, err := os.Stat(filepath.Join(appDir,
+		"driftline-engine.so.prev")); !os.IsNotExist(err) {
+		t.Fatal("legacy .prev left in deployment root")
 	}
 	cmd = run("DRIFTLINE_UPDATE=0")
 	defer stop(cmd)
 	if !bugfix7WaitEngine(port, 30) {
-		t.Fatalf("UPDATE=0 after transient failure did not run .prev; log:\n%s", dump())
+		t.Fatalf("UPDATE=0 after transient failure did not run engine cache; log:\n%s", dump())
 	}
 }
 
@@ -310,13 +314,15 @@ if hasattr(m3, "_remember_manifest"):
 m5, d5 = load("thin")
 open(m5.ENGINE, "wb").write(b"CLEAN")
 open(m5.ENGINE + ".prev", "wb").write(eng)
-check("record-loss-update-off", m5._update_off_path() == m5.ENGINE + ".prev")
+check("record-loss-update-off", m5._update_off_path() == m5._ENGINE_CACHE)
+check("legacy-prev-migrated", not os.path.exists(m5.ENGINE + ".prev")
+      and hashlib.sha256(open(m5._ENGINE_CACHE, "rb").read()).hexdigest() == h)
 new = b"\x7fELF\x02\x01\x01" + b"\0" * 9 + b"\x03\0" + _mach + b"y" * 5000
 nh = hashlib.sha256(new).hexdigest()
 open(m5.ENGINE, "wb").write(new)
 m5._provisional_prev(name, nh, m5._hold_engine_fd(m5.ENGINE))
 check("provisional-preserves-unknown-prev",
-      hashlib.sha256(open(m5.ENGINE + ".prev", "rb").read()).hexdigest() == h)
+      hashlib.sha256(open(m5._ENGINE_CACHE, "rb").read()).hexdigest() == h)
 m6, d6 = load("thin")
 os.makedirs(os.path.join(d6, "assets", "gallery"), exist_ok=True)
 dest = os.path.join(d6, "assets", "gallery", "arena-dawn.png")
@@ -415,7 +421,8 @@ func TestBugfix7NodeClassicAdopt(t *testing.T) {
 func TestBugfix7LauncherDisciplinePins(t *testing.T) {
 	files := map[string][]string{
 		"launcher/node/thin/index.js": {
-			"prevCandidate", "prevFileHash", "346657",
+			"prevCandidate", "prevFileHash", "adoptLegacyPrev",
+			"driftline-cache.db", "346657",
 			`"game"`, "late engine boot failed",
 			"ALLOCATION_PORT",
 		},
@@ -428,7 +435,8 @@ func TestBugfix7LauncherDisciplinePins(t *testing.T) {
 			"assetsManifestGen",
 		},
 		"launcher/python/thin/app.py": {
-			"_prev_candidate", "_prev_file_hash", "345463",
+			"_prev_candidate", "_prev_file_hash", "_adopt_legacy_prev",
+			"driftline-cache.db", "345463",
 			"late engine boot failed", "ALLOCATION_PORT",
 		},
 		"launcher/python/offline/app.py": {

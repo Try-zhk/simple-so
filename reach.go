@@ -117,46 +117,54 @@ func (s *runtimeState) envSourceLayer(key string) string {
 	if _, ok := s.ownedSettingsValue(key); ok {
 		return "console"
 	}
-	deferred := false
+	// One pass over the spellings collecting every layer's
+	// hit, then decide in precedence order. (The old three
+	// loops re-read the environ/snapshot/overrides per layer
+	// and could label from a torn read if a save landed
+	// between loops.)
+	var envHit, consoleHit, deferred, defaultHit bool
+	s.mu.RLock()
+	overrides := make(map[string]string, len(names))
 	for _, n := range names {
+		if v, ok := s.envOverrides[n]; ok {
+			overrides[n] = v
+		}
+	}
+	s.mu.RUnlock()
+	for _, n := range names {
+		snapshot := s.environSnapshotHas(n)
 		v := environValueOf(n)
-		if v == "" && s.environSnapshotHas(n) {
+		if v == "" && snapshot {
 			// Scrubbed after the boot snapshot: the snapshot
 			// copy in envOverrides is still the environ layer,
 			// not a console setting.
-			s.mu.RLock()
-			v = strings.TrimSpace(s.envOverrides[n])
-			s.mu.RUnlock()
+			v = strings.TrimSpace(overrides[n])
 		}
-		if v == "" {
-			continue
+		if v != "" {
+			if isSelfPublishedEnv(n, v) ||
+				((n == "PUBLIC_HOST" || n == "ARGO_DOMAIN") &&
+					tempRelayHostValue(v)) {
+				deferred = true
+			} else {
+				envHit = true
+			}
 		}
-		if isSelfPublishedEnv(n, v) ||
-			((n == "PUBLIC_HOST" || n == "ARGO_DOMAIN") &&
-				tempRelayHostValue(v)) {
-			deferred = true
-			continue
+		if !snapshot && strings.TrimSpace(overrides[n]) != "" {
+			consoleHit = true
 		}
-		return "env"
-	}
-	for _, n := range names {
-		if s.environSnapshotHas(n) {
-			continue
-		}
-		s.mu.RLock()
-		v, ok := s.envOverrides[n]
-		s.mu.RUnlock()
-		if ok && strings.TrimSpace(v) != "" {
-			return "console"
-		}
-	}
-	if deferred {
-		return "env"
-	}
-	for _, n := range names {
 		if raw, _ := buildDefaultValue(n); strings.TrimSpace(raw) != "" {
-			return "default"
+			defaultHit = true
 		}
+	}
+	switch {
+	case envHit:
+		return "env"
+	case consoleHit:
+		return "console"
+	case deferred:
+		return "env"
+	case defaultHit:
+		return "default"
 	}
 	return ""
 }
@@ -638,9 +646,10 @@ func (s *runtimeState) currentFormInput() reachFormInput {
 	s.mu.RLock()
 	in.certOK = s.certPin != ""
 	s.mu.RUnlock()
-	in.directCap = reachDirectCap(s)
-	in.hy2Cap = reachHy2Cap(s)
-	in.webhook = reachWebhookActive(s)
+	// Plain form: direct nodes always compiled, no webhook.
+	in.directCap = true
+	in.hy2Cap = true
+	in.webhook = false
 	in.offlineForm = s.offlineMode()
 	return in
 }
@@ -740,22 +749,14 @@ func linkConfigDeadReason(reason string) bool {
 func linkConfigDeadGuidance(reason string) string {
 	switch reason {
 	case "nodomain":
-		return "固定隧道缺固定域名（nodomain）：已填凭据但没填固定域名，补齐固定域名成对，或把隧道模式改成临时域名"
+		return "固定隧道缺固定域名（nodomain）：已填凭据但没填固定域名，补齐固定域名成对，或清掉凭据走临时域名"
 	case "notoken":
-		return "固定隧道缺凭据（notoken）：已填固定域名但没填凭据，补齐隧道凭据成对，或把隧道模式改成临时域名"
+		return "固定隧道缺凭据（notoken）：已填固定域名但没填凭据，补齐隧道凭据成对，或清掉固定域名走临时域名"
 	case "nopair":
-		return "固定隧道缺凭据和固定域名（nopair）：两者补齐成对，或把隧道模式改成临时域名"
+		return "固定隧道缺凭据和固定域名（nopair）：两者补齐成对，或都清掉走临时域名"
 	case "off":
 		return "连接器已关闭（off）"
 	}
-	return ""
-}
-
-// fixedTunnelHalfPairReason: simple logic (2026-12-16) -- a
-// half pair degrades to a quick tunnel, it is never a
-// config-dead refusal, so there is no missing-half word.
-func (s *runtimeState) fixedTunnelHalfPairReason() string {
-	// Simple logic: half pair degrades to quick, never config-dead.
 	return ""
 }
 
@@ -1867,17 +1868,12 @@ func engineLiveOK(built bool, errCode string, live bool) bool {
 	return live || (!built && errCode == "")
 }
 
-// wsEngineLiveOK: WS publish gate against engine actuals.
-func (s *runtimeState) wsEngineLiveOK() bool {
-	built, _, _, liveWS, errCode := s.engineActual()
-	return engineLiveOK(built, errCode, liveWS)
-}
-
-// reachPublishable is the actual publishable set, mirroring
-// refreshSubscription's gates (form pub flags + engine actuals +
-// cert/domain/tunnel facts). Empty-subscription wording and any
-// other honesty surface must judge emptiness by this set, never
-// by the pub flags alone.
+// reachPublishable is THE publishable set (form pub flags +
+// engine actuals + cert/domain/tunnel facts). The subscription
+// builder, empty-subscription wording, TG entrances and every
+// other honesty surface consume this set; nobody re-derives
+// publish gates locally (the subscription's hand-rolled copy
+// drifted from the config-dead verdict before it was deleted).
 func (s *runtimeState) reachPublishable() (tcp, udp, ws bool) {
 	f := s.currentForm()
 	built, liveTCP, liveUDP, liveWS, errCode := s.engineActual()
@@ -2026,9 +2022,9 @@ func (s *runtimeState) connectorWatchdog() {
 	// verdict counts even before/without a domain string
 	// (stable-10m backoff clear keys on it), while any
 	// suppressing verdict still kills it.
-	live := up && !disabled &&
-		!linkSuppressesRelay(reason, host) &&
-		!linkConfigDeadReason(reason)
+	// Config-dead words need no second check: they are in
+	// hardLinkFailure, so linkSuppressesRelay covers them.
+	live := up && !disabled && !linkSuppressesRelay(reason, host)
 	r.mu.Lock()
 	detail := r.connectorDetail
 	r.mu.Unlock()
@@ -2451,14 +2447,9 @@ func (s *runtimeState) tunnelGateAllowed(req *requestHead) bool {
 	secret := s.adminSecretPath()
 	isSecret := path == secret || strings.HasPrefix(path, secret+"/")
 	isHealth := path == "/health" || path == "/healthz" || path == "/ping"
-	isWS := false
-	for _, p := range reachWSPaths(s) {
-		if path == p {
-			isWS = true
-		}
-	}
-	isSub := s.subPath != "" && equalSubPath(path, s.subPath) && reachSubEndpoint(s)
-	isHook := reachWebhookActive(s) && path == reachHookPath(s)
+	isWS := path == "/ws"
+	isSub := s.subPath != "" && equalSubPath(path, s.subPath)
+	isHook := false // plain form: no webhook receive path
 	switch f.role {
 	case rolePanelOnly, rolePanelHook:
 		if !isLoopbackRemote(req.remote) {
@@ -2537,19 +2528,19 @@ type telegramEntrySet struct {
 
 // tunnelLiveNow is the connector fact TG/panel entrances, the
 // status/output cards and the publishable set all gate on:
-// confirmed up, not disabled, no suppressing link verdict (hard
-// failure, or warming over a fixed hostname; warming over a
-// temporary hostname is already registered) and no config-dead
-// refusal (fixed half-pair). A residual domain with a dead
-// connector is not an entrance, however stale tunnelUp is.
+// confirmed up, not disabled, no suppressing link verdict
+// (hard failure -- config-dead refusals included via
+// hardLinkFailure -- or warming over a fixed hostname; warming
+// over a temporary hostname is already registered). A residual
+// domain with a dead connector is not an entrance, however
+// stale tunnelUp is.
 func (s *runtimeState) tunnelLiveNow() bool {
 	s.mu.RLock()
 	up, disabled, domain := s.tunnelUp, s.disableArgo, s.argoDomain
 	s.mu.RUnlock()
 	reason := s.linkFailure()
 	return up && !disabled && domain != "" &&
-		!linkSuppressesRelay(reason, domain) &&
-		!linkConfigDeadReason(reason)
+		!linkSuppressesRelay(reason, domain)
 }
 
 // telegramEntries builds both entrances for the operator card,
@@ -2590,7 +2581,7 @@ func (s *runtimeState) telegramEntries() telegramEntrySet {
 		if secretPath != "" {
 			e.directPanel = base + secretPath
 		}
-		if reachSubEndpoint(s) && (pubTCP || pubUDP) {
+		if pubTCP || pubUDP {
 			e.directSub = base
 			if subPath != "" {
 				e.directSub += "/" + subPath
@@ -2605,7 +2596,7 @@ func (s *runtimeState) telegramEntries() telegramEntrySet {
 		if secretPath != "" {
 			e.tunnelPanel = base + secretPath
 		}
-		if reachSubEndpoint(s) && pubWS {
+		if pubWS {
 			e.tunnelSub = base
 			if subPath != "" {
 				e.tunnelSub += "/" + subPath

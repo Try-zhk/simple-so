@@ -47,7 +47,7 @@ package main
 // 它误读成操作员的选择并在下次保存时钉死。
 //
 // 同一次直读顺带把控制台的隧道决定回放到 environ（见
-// applyBootSettingsReplay）：TUNNEL_MODE 墓碑、relay 三项与
+// applyBootSettingsReplay）：relay 三项与
 // CDN_PROTOCOL 传输方式。
 // 放在这里是因为这是 scrub/snapshot 之前唯一能改 environ 的
 // 时机；面板环境里的旧值若留到 snapshot，getEnv 的环境优先
@@ -294,7 +294,7 @@ func bootSettingsBaseDir() string {
 }
 
 // bootSettings 直读密封 settings 一次，返回键值表（空值保留：
-// TUNNEL_MODE="" 是显式墓碑，不是没设）。候选顺序与
+// 空墓碑是显式清空，不是没设）。候选顺序与
 // loadProfile 的 envFilePath 对齐：主文件、主文件损坏/缺失时
 // 的 .bak、旧名 .c7/config.env，再加发布包的 default.c7。
 // 第一个能解封或像明文 settings 的文件说了算；都读不到返回
@@ -403,14 +403,12 @@ func lowMemExplicit() (bool, bool) {
 // applyBootSettingsReplay 把控制台保存的隧道决定回放到
 // environ，时机在 snapshot/scrub 之前：
 //
-//   - TUNNEL_MODE 只要出现在 settings 里就以它为准（含空墓碑
-//     ""：控制台开隧道逃生口压过面板 TUNNEL_MODE=off；也含
-//     合影只改模式、没夺 relay 所有权的保存——旧实现重启后
-//     面板旧模式复活，控制台改的 off/fixed 等于没改）。
-//   - RELAY_CONSOLE=1 时 relay 三项同样回放，空值是显式清空，
+//   - TUNNEL_MODE 不回放、不读（日落）：存量 settings/environ
+//     里的 quick/fixed/off 全是惰性值，隧道只由开关+凭据对
+//     决定（DecideTunnel）；回放它只会让死键继续冒充决定。
+//   - RELAY_CONSOLE=1 时 relay 三项回放，空值是显式清空，
 //     连旧拼写别名一起清，免得 ARGO_* 把旧值带回来（与
-//     classic 启动器 apply_console_relay_settings 同口径，
-//     只是 classic 漏了 TUNNEL_MODE、thin 根本不回放）。
+//     classic 启动器 apply_console_relay_settings 同口径）。
 //   - CDN_PROTOCOL 同入回放名单：连接器只从 environ 读传输
 //     方式，控制台存进 settings 的 quic/auto 不回放就永远
 //     按 http2 跑、控制台还显示已改。它不是墓碑键，空值
@@ -428,10 +426,9 @@ func lowMemExplicit() (bool, bool) {
 //     完整面板对时一字不动，面板轮换仍说了算。补缺只补
 //     能凑成完整对的：settings 落单、域名不合法/是临时
 //     域名时不补，落单口径仍走下面的降级/诊断。显式关
-//     （mode=off、enable=0、离线）时凭据是停放的，不补；
-//     mode=quick 时也不补——quick 本就忽略凭据对，把固定
-//     域名塞进 environ 只会让 adopt 公布死域名，quick 与
-//     凭据对共存由控制台保存校验拒绝（adminSave）。
+//     （enable=0、离线）时凭据是停放的，不补。存量
+//     TUNNEL_MODE=quick 不拦补缺：成对即固定是现行口径，
+//     environ 与 settings 必须同答。
 //   - 固定域名落单（有域名没令牌）时降级临时隧道（与隧道
 //     模块同口径）：警告并清掉固定域名，免得核心把一个没人
 //     注册的域名当已上线公布；但隧道请求本身保留——域名本
@@ -444,8 +441,8 @@ func lowMemExplicit() (bool, bool) {
 //     号；在这里清掉反而静默降级成临时隧道，操作员以为
 //     固定隧道在跑。面板变量本身不动，操作员在控制台补齐
 //     成对保存即可恢复；直连节点不受影响。显式关隧道
-//     （TUNNEL_MODE=off / TUNNEL_ENABLE=0 / 离线）时落单值
-//     是惰性的，不清也不补请求。
+//     （TUNNEL_ENABLE=0 / 离线）时落单值是惰性的，不清
+//     也不补请求。存量 TUNNEL_MODE=off 不算显式关。
 func applyBootSettingsReplay(saved map[string]string) {
 	setOrClear := func(key, value string) {
 		if strings.TrimSpace(value) == "" {
@@ -460,7 +457,7 @@ func applyBootSettingsReplay(saved map[string]string) {
 	}
 	if saved["RELAY_CONSOLE"] == "1" {
 		for _, key := range []string{
-			"TUNNEL_ENABLE", "TUNNEL_SECRET", "PUBLIC_HOST", "TUNNEL_MODE",
+			"TUNNEL_ENABLE", "TUNNEL_SECRET", "PUBLIC_HOST",
 			"CDN_PROTOCOL",
 		} {
 			if v, ok := saved[key]; ok {
@@ -482,8 +479,6 @@ func applyBootSettingsReplay(saved map[string]string) {
 		if _, ok := saved["PUBLIC_HOST"]; ok {
 			_ = envUnset("ARGO_DOMAIN")
 		}
-	} else if v, ok := saved["TUNNEL_MODE"]; ok {
-		setOrClear("TUNNEL_MODE", v)
 	}
 	// CDN_PROTOCOL replay (see the function comment). Before
 	// the explicit-off returns below: the transport must
@@ -499,10 +494,10 @@ func applyBootSettingsReplay(saved map[string]string) {
 		}
 	}
 
-	mode := strings.ToLower(bootEnvRaw("TUNNEL_MODE"))
-	if mode == "off" || mode == "none" || mode == "disabled" {
-		return
-	}
+	// No TUNNEL_MODE branch: a stock mode=off/none/disabled
+	// must not park the pair fill / lone-host downgrade below
+	// (the switch is the only off; DecideTunnel never reads
+	// the mode, so replay must not either).
 	if envTruthy(bootEnvRaw("OFFLINE_MODE")) ||
 		envTruthy(bootEnvRaw("DISABLE_ARGO")) {
 		return
@@ -538,12 +533,11 @@ func applyBootSettingsReplay(saved map[string]string) {
 	// happens only when environ+settings together complete
 	// the pair, so a lone settings half stays lone (the
 	// downgrade/diagnosis below keeps its meaning). Explicit
-	// off already returned above; quick is skipped here for
-	// the reason in the function comment. Filled values go
+	// off already returned above. Filled values go
 	// through setOrClear, i.e. recorded self-published: the
 	// boot snapshot must not reclassify them as panel copies
 	// and strip the settings pair on the next console save.
-	if saved["RELAY_CONSOLE"] != "1" && mode != "quick" {
+	if saved["RELAY_CONSOLE"] != "1" {
 		envSecret := bootEnvRaw("TUNNEL_SECRET") != "" ||
 			bootEnvRaw("ARGO_AUTH") != "" ||
 			bootEnvRaw("TUNNEL_TOKEN") != ""

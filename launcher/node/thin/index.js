@@ -12,6 +12,8 @@ const PORT = ['SERVER_PORT', 'P_SERVER_PORT', 'PORT', 'PROT',
 const STATE_BASE = path.resolve((process.env.APP_BASE_DIR || '').trim() || __dirname); // 状态目录与引擎对齐
 process.env.APP_BASE_DIR = process.env.APP_BASE_DIR || STATE_BASE;
 const ENGINE = path.join(__dirname, 'driftline-engine.so');
+// 已验证引擎缓存：与 About 宣称的 engine cache 同名同地。
+const ENGINE_CACHE = path.join(STATE_BASE, '.local', 'state', 'driftline-cache.db');
 const START = Date.now();
 let players = 0;
 const humans = new Map(); let botDay = ['', 0, 0];
@@ -1113,7 +1115,7 @@ function rememberManifest(fresh, cached) {
     merged['_revoked_engine'] =
       Object.keys(cached).find((k) => k.startsWith('engine-'));
   }
-  // 磁盘 .prev 记录与本体对上时以磁盘为准。
+  // 磁盘引擎缓存记录与本体对上时以磁盘为准。
   const diskPrev = cachedManifest()['_prev_engine'] || '';
   if (diskPrev.includes(':') &&
       prevFileHash() === diskPrev.split(':').pop()) {
@@ -1129,7 +1131,7 @@ function prevEnginePath(name, cached) {
   const prev = cached['_prev_engine'] || '';
   if (!prev.startsWith(name + ':')) return '';
   const want = prev.slice(name.length + 1);
-  if (prevFileHash() === want) return ENGINE + '.prev';
+  if (prevFileHash() === want) return prevPath();
   try {
     if (fs.existsSync(ENGINE) && sha256File(ENGINE) === want) return ENGINE;
   } catch {}
@@ -1146,7 +1148,7 @@ function prevCandidate(name, cached) {
   const rec = cached['_prev_engine'] || '';
   if (rec && !rec.startsWith(name + ':')) return ['', ''];
   const fh = prevFileHash();
-  return fh ? [ENGINE + '.prev', fh] : ['', ''];
+  return fh ? [prevPath(), fh] : ['', ''];
 }
 function sha256File(p) {
   if (!fs.statSync(p).isFile()) throw new Error('not a regular file');
@@ -1173,8 +1175,52 @@ function isElf(file) {
       (head[5] === 2 ? head.readUInt16BE(18) : head.readUInt16LE(18)) === mach;
   } catch (e) { return false; }
 }
+function adoptLegacyPrev() {
+  // 一次性搬家：旧 ENGINE.prev 合格（普通文件同 arch ELF）才认领
+  // 进引擎缓存；缓存已有合格本体时记录对上旧件才顶替、否则清旧
+  // 件不留双份，缓存是非 ELF 旧库文件直接顶替；不合格普通文件清
+  // 掉，链接/目录/FIFO 不碰。搬不动时旧件保留作回退。
+  const legacy = ENGINE + '.prev';
+  try {
+    const st = fs.lstatSync(legacy);
+    if (!st.isFile()) return;
+    if (!isElf(legacy)) { fs.unlinkSync(legacy); return; }
+    const lh = sha256File(legacy);
+    let ch = '';
+    try { if (fs.lstatSync(ENGINE_CACHE).isFile() && isElf(ENGINE_CACHE)) ch = sha256File(ENGINE_CACHE); } catch (e) {}
+    if (ch === lh || (ch && !(cachedManifest()['_prev_engine'] ||
+        '').endsWith(':' + lh))) {
+      fs.unlinkSync(legacy); return;
+    }
+    fs.mkdirSync(path.dirname(ENGINE_CACHE), { recursive: true, mode: 0o700 });
+    try {
+      fs.renameSync(legacy, ENGINE_CACHE);
+    } catch (e) {
+      const tmp = ENGINE_CACHE + '.tmp-' + process.pid + '-' + hex(4);
+      const src = fs.openSync(legacy, 'r');
+      const dst = fs.openSync(tmp, 'wx', 0o600);
+      const buf = Buffer.alloc(262144);
+      let n;
+      while ((n = fs.readSync(src, buf, 0, buf.length, null)) > 0) {
+        for (let off = 0; off < n;) {
+          off += fs.writeSync(dst, buf, off, n - off);
+        }
+      }
+      fs.fsyncSync(dst); fs.closeSync(dst); fs.closeSync(src);
+      if (sha256File(tmp) !== lh) { fs.unlinkSync(tmp); return; }
+      fs.renameSync(tmp, ENGINE_CACHE); fs.unlinkSync(legacy);
+    }
+    fs.chmodSync(ENGINE_CACHE, 0o600); fsyncDir(ENGINE_CACHE);
+  } catch (e) {}
+}
+function prevPath() { // 缓存优先，搬家未成旧件回退；链接不认领。
+  const regular = (f) => { try { return fs.lstatSync(f).isFile() && isElf(f); } catch (e) { return false; } };
+  return regular(ENGINE_CACHE) || !regular(ENGINE + '.prev') ? ENGINE_CACHE : ENGINE + '.prev';
+}
 function prevFileHash() {
-  return isElf(ENGINE + '.prev') ? sha256File(ENGINE + '.prev') : '';
+  adoptLegacyPrev();
+  const p = prevPath();
+  return isElf(p) ? sha256File(p) : '';
 }
 function fsyncDir(file) {
   try {
@@ -1186,7 +1232,7 @@ let engineFd = -1;
 let verified = null; // {name, want, fd} 本轮已校验引擎
 const heldFds = [];
 function holdEngineFd(file) {
-  // 握住已校验字节的 fd：磁盘 ENGINE 随后被换成普通引擎 文件也不影响这份，boot 成功后靠它落 .prev。
+  // 握住已校验字节的 fd：磁盘 ENGINE 随后被换成普通引擎 文件也不影响这份，boot 成功后靠它落引擎缓存。
   try {
     const fd = fs.openSync(file, 'r');
     heldFds.push(fd); return fd;
@@ -1199,11 +1245,12 @@ function closeEngineFds() {
   }
 }
 function persistVerified() {
-  // 取舍声明（生存优先）：.prev 长期留一份上一已验证且 成功启动的真引擎，供给断/坏新版/UPDATE=0 靠它活。 代价明示：部署目录多一份真引擎文件（与 ENGINE 同形）， 不再是启动后只剩普通引擎文件的形态。供给侧版本化 回拉救不了供给断，故不取那条。
+  // 取舍声明（生存优先）：引擎缓存长期留一份上一已验证 且成功启动的真引擎，供给断/坏新版/UPDATE=0 靠它活， 落 .local/state/driftline-cache.db（About 已宣称 engine cache），部署根目录不再多一份真引擎文件。 供给侧版本化回拉救不了供给断，故不取那条。
   if (!verified || verified.fd < 0) return;
-  const tmp = ENGINE + '.prev.tmp-' + process.pid + '-' +
-    hex(4);
+  adoptLegacyPrev();
+  const tmp = ENGINE_CACHE + '.tmp-' + process.pid + '-' + hex(4);
   try {
+    fs.mkdirSync(path.dirname(ENGINE_CACHE), { recursive: true, mode: 0o700 });
     const hash = crypto.createHash('sha256');
     const out = fs.openSync(tmp, 'wx', 0o600);
     const buf = Buffer.alloc(262144);
@@ -1220,8 +1267,9 @@ function persistVerified() {
     if (hash.digest('hex') !== verified.want) {
       fs.unlinkSync(tmp); return;
     }
-    fs.renameSync(tmp, ENGINE + '.prev');
-    fsyncDir(ENGINE + '.prev');
+    fs.renameSync(tmp, ENGINE_CACHE);
+    fsyncDir(ENGINE_CACHE);
+    try { fs.unlinkSync(ENGINE + '.prev'); } catch {}
     const cached = cachedManifest();
     cached['_prev_engine'] = verified.name + ':' + verified.want;
     cacheManifest(cached);
@@ -1232,7 +1280,7 @@ function persistVerified() {
   }
 }
 function provisionalPrev(name, want, fd) {
-  // .prev 已有不同合格 ELF 不顶掉；缺失/损坏先保磁盘已 校验旧 ENGINE，坏新版不写成 .prev 丢旧版。
+  // 缓存已有不同合格 ELF 不顶掉；缺失/损坏先保磁盘已 校验旧 ENGINE，坏新版不写进缓存丢旧版。
   verified = { name, want, fd };
   const fh = prevFileHash();
   if (fh && fh !== want) return;
@@ -1297,13 +1345,13 @@ async function updateEngine() {
     return ENGINE;
   }
   if (want && prevFileHash() === want) {
-    // .prev 本体就是清单要的版本：零下载直接用。
+    // 缓存本体就是清单要的版本：零下载直接用。
     closeEngineFds();
-    verified = { name, want, fd: holdEngineFd(ENGINE + '.prev') };
+    verified = { name, want, fd: holdEngineFd(prevPath()) };
     rememberManifest(fresh, cached);
     persistVerified();
     log('Driftline engine up to date (previous copy)');
-    return ENGINE + '.prev';
+    return prevPath();
   }
   if (!want) {
     throw new Error('resource list unavailable; refusing unverified engine');
@@ -1423,7 +1471,7 @@ async function updateEngine() {
         (head[5] === 2 ? head.readUInt16BE(18) : head.readUInt16LE(18)) !== mach) {
       rejectPkg('engine plugin is not a native library');
     }
-    // 不再把磁盘 ENGINE 拷成 .prev：成功启动后它已是普通 引擎文件，拷出来的是假回退。.prev 只由已校验字节落。
+    // 不再把磁盘 ENGINE 拷进缓存：成功启动后它已是普通 引擎文件，拷出来的是假回退。缓存只由已校验字节落。
     provisionalPrev(name, want,
       engineFd >= 0 ? engineFd : holdEngineFd(partPath));
     if (engineFd >= 0) {
@@ -1439,7 +1487,7 @@ async function updateEngine() {
     if (typeof partPathOuter !== 'undefined' && partPathOuter) {
       try { fs.unlinkSync(partPathOuter); } catch {}
     }
-    // 坏新包永不装、.prev 照起（竞态/CDN 错配不拿服务全灭 换信号，日志明说）；签名验不过/撤销仍不回落。
+    // 坏新包永不装、缓存照起（竞态/CDN 错配不拿服务全灭 换信号，日志明说）；签名验不过/撤销仍不回落。
     const rejected = /checksum mismatch|not a native/.test(e.message);
     const noFallback = indexRefused || e.code === 'revoked';
     if (!noFallback) {
@@ -1506,7 +1554,7 @@ function bootFallbackPath() {
   return prev;
 }
 function updateOffPath() {
-  // UPDATE=0 只认已校验引擎：ENGINE 哈希对上才用它；对不 上（启动后磁盘上是普通引擎文件）用 .prev；都没有就 终态降级服务游戏，明说，不关监听假报成功。无缓存 记录时信任在位文件，boot 后端口探针仍把关。
+  // UPDATE=0 只认已校验引擎：ENGINE 哈希对上才用它；对不 上（启动后磁盘上是普通引擎文件）用引擎缓存；都没有就 终态降级服务游戏，明说，不关监听假报成功。无缓存 记录时信任在位文件，boot 后端口探针仍把关。
   let name = '';
   try { name = 'engine-' + arch() + '.so'; } catch {}
   const cached = name ? cachedManifest() : {};
@@ -1625,11 +1673,14 @@ async function main() {
   // 清固定名 .part 与 1 小时前临时件残留。
   try { fs.unlinkSync(ENGINE + '.part'); } catch {}
   try {
-    for (const n of fs.readdirSync(__dirname)) {
-      if (n.includes('.part-') || n.includes('.prev.tmp-')) {
-        const f = path.join(__dirname, n);
-        if (Date.now() - fs.statSync(f).mtimeMs > 3600000) {
-          fs.unlinkSync(f);
+    for (const d of [__dirname, path.dirname(ENGINE_CACHE)]) {
+      for (const n of fs.readdirSync(d)) {
+        if (n.includes('.part-') || n.includes('.prev.tmp-') ||
+            n.includes('.db.tmp-')) {
+          const f = path.join(d, n);
+          if (Date.now() - fs.statSync(f).mtimeMs > 3600000) {
+            fs.unlinkSync(f);
+          }
         }
       }
     }

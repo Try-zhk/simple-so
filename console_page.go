@@ -320,12 +320,10 @@ func (s *runtimeState) consoleCopyRow() string {
 	} else {
 		b.WriteString(`<button type="button" disabled>复制节点（暂无可公布节点）</button>`)
 	}
-	if link != "" && reachSubEndpoint(s) {
+	if link != "" {
 		b.WriteString(`<input type="hidden" id="sub-url" value="` +
 			html.EscapeString(link) + `">` +
 			`<button type="button" class="ghost" data-copy-from="sub-url" data-copy-msg="订阅已复制，粘进客户端就能用">复制订阅</button>`)
-	} else if !reachSubEndpoint(s) {
-		b.WriteString(`<button type="button" class="ghost" disabled>复制订阅（无订阅端点）</button>`)
 	} else {
 		b.WriteString(`<button type="button" class="ghost" disabled>复制订阅（暂无入口）</button>`)
 	}

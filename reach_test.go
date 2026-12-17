@@ -228,10 +228,7 @@ func TestReachConsoleIsolation(t *testing.T) {
 	cookie := loginAndChange(t, s, secret)
 	resp := driftRespond(t, s, "GET", secret, "192.0.2.40:1",
 		map[string]string{"Cookie": cookie}, "")
-	wants := []string{"隧道 WS", "复制节点", "保存 / 重启", "控制面板"}
-	if reachDirectCap(s) {
-		wants = append(wants, "REALITY", "Hysteria2")
-	}
+	wants := []string{"隧道 WS", "复制节点", "保存 / 重启", "控制面板", "REALITY", "Hysteria2"}
 	for _, banned := range []string{"重新检测", "入口判定", "已证实", "待证实", "哨兵", "DIRECT_MODE", "PANEL_MODE"} {
 		if strings.Contains(resp, banned) {
 			t.Errorf("secret console still has judgement UI %q", banned)
@@ -464,7 +461,7 @@ func TestReachStatusHonest(t *testing.T) {
 		t.Fatalf("explicit-off form = %+v, want off", f)
 	}
 	html = s3.reachStatusHTML(s3.adminSecretPath(), "csrf")
-	if !strings.Contains(html, "隧道已显式关闭，面板走直连") {
+	if !strings.Contains(html, "隧道开关为关（0 或不可识别的值），面板走直连") {
 		t.Fatal("explicit-off banner missing")
 	}
 }
@@ -638,7 +635,7 @@ func TestReachManualAndMatrixCore(t *testing.T) {
 	r.connectorFn = func(bool) {}
 	r.engineBuildFn = func() error { return nil }
 	setReachEnv(s, "NODE_TCP", "on")
-	if f := s.applyForm(true); reachDirectCap(s) && !f.runTCP {
+	if f := s.applyForm(true); !f.runTCP {
 		t.Fatalf("manual on did not run TCP: %+v", f)
 	}
 	setReachEnv(s, "NODE_TCP", "off")
@@ -922,7 +919,7 @@ func TestReachEngineFailedUnpublishes(t *testing.T) {
 	s2.argoDomain, s2.tunnelUp, s2.argoInboundLive = "node.example.test", true, true
 	s2.mu.Unlock()
 	html := s2.reachStatusHTML(s2.adminSecretPath(), "csrf")
-	if strings.Contains(html, "运行中 · "+reachPublishWord(s2)) {
+	if strings.Contains(html, "运行中 · "+"订阅公布") {
 		t.Fatal("WS card claims running/published before engine built")
 	}
 	if !strings.Contains(html, "等待引擎启动，未公布确认") {

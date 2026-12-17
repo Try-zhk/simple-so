@@ -48,18 +48,9 @@ func notifyCIMarkerPresent(getenv func(string) string) bool {
 		}
 		// Boolean markers honour an explicit false; presence
 		// markers (URLs, build numbers) count by existing.
-		switch strings.ToLower(v) {
-		case "0", "false", "no", "off":
+		if envExplicitOff(v) {
 			continue
 		}
-		return true
-	}
-	return false
-}
-
-func notifyEnvTruthy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
 		return true
 	}
 	return false
@@ -146,11 +137,7 @@ func (s *runtimeState) notifyHalfSetNote() string {
 // "flase") used to default ON, sending secret cards the
 // operator thought they had disabled.
 func notifyOnValue(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "1", "true", "yes", "on", "enabled":
-		return true
-	}
-	return false
+	return strings.TrimSpace(raw) == "" || envTruthy(raw)
 }
 
 // notifyDoubleOffInEnv reports the tool/CI double-off in the

@@ -4,8 +4,9 @@ package main
 // retirement must not write through symlinks to operator files,
 // and the thin launcher must survive the real clean-replacement
 // form: after a successful boot the disk ENGINE is the ordinary
-// engine file, so the verified previous engine (.prev) is what
-// supply-down / UPDATE=0 restarts run. The Python thin path is
+// engine file, so the verified previous engine (the engine
+// cache, .local/state/driftline-cache.db) is what supply-down /
+// UPDATE=0 restarts run. The Python thin path is
 // exercised end to end with a fake engine that refreshes the
 // disk ENGINE to clean bytes and binds the port, exactly the
 // production shape; node/classic/gallery discipline is pinned
@@ -288,27 +289,33 @@ func TestBugfix6ThinCleanReplacementPrev(t *testing.T) {
 		supply.Close()
 		t.Fatalf("disk ENGINE not refreshed to clean bytes: %q", disk[:min(30, len(disk))])
 	}
-	prevBytes, err := os.ReadFile(
-		filepath.Join(appDir, "driftline-engine.so.prev"))
+	prevBytes, err := os.ReadFile(filepath.Join(appDir,
+		".local", "state", "driftline-cache.db"))
 	if err != nil {
 		stop(cmd)
 		supply.Close()
-		t.Fatalf(".prev missing after successful boot: %v", err)
+		t.Fatalf("engine cache missing after successful boot: %v", err)
 	}
 	prevHash := sha256.Sum256(prevBytes)
 	if hex.EncodeToString(prevHash[:]) != goodHex {
 		stop(cmd)
 		supply.Close()
-		t.Fatal(".prev does not hold the true verified engine")
+		t.Fatal("engine cache does not hold the true verified engine")
+	}
+	if _, err := os.Stat(filepath.Join(appDir,
+		"driftline-engine.so.prev")); !os.IsNotExist(err) {
+		stop(cmd)
+		supply.Close()
+		t.Fatal("legacy .prev left in deployment root after boot")
 	}
 	stop(cmd)
 	supply.Close()
-	// UPDATE=0 with clean ENGINE on disk must run .prev, not
-	// fake-succeed on the clean file.
+	// UPDATE=0 with clean ENGINE on disk must run the engine
+	// cache, not fake-succeed on the clean file.
 	cmd = run("http://127.0.0.1:1/lib", true)
 	defer stop(cmd)
 	if !bugfix6WaitEngine(t, port, 60) {
-		t.Fatalf("UPDATE=0 did not run verified .prev over clean ENGINE; launcher log:\n%s", dumpLog())
+		t.Fatalf("UPDATE=0 did not run verified engine cache over clean ENGINE; launcher log:\n%s", dumpLog())
 	}
 }
 
@@ -319,11 +326,11 @@ func TestBugfix6ThinCleanReplacementPrev(t *testing.T) {
 func TestBugfix6LauncherDisciplinePins(t *testing.T) {
 	files := map[string][]string{
 		"launcher/python/thin/app.py": {
-			".prev", "no verified",
+			".prev", "driftline-cache.db", "no verified",
 			"boot_pending", "cap = 300", "lexists",
 		},
 		"launcher/node/thin/index.js": {
-			".prev", "no verified",
+			".prev", "driftline-cache.db", "no verified",
 			"boot_pending", "300000", "lstatSync",
 		},
 		"launcher/python/offline/app.py": {

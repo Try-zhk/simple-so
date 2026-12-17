@@ -216,11 +216,8 @@ func TestAuditTelegramEntranceTruth(t *testing.T) {
 	if e.directPanel == "" {
 		t.Fatal("direct panel entrance missing")
 	}
-	if reachSubEndpoint(s) && reachDirectCap(s) && e.directSub == "" {
+	if e.directSub == "" {
 		t.Fatal("direct subscription entrance missing while publishable")
-	}
-	if !reachSubEndpoint(s) && e.directSub != "" {
-		t.Fatal("account mode listed a subscription entrance that does not exist")
 	}
 	// Tunnel live + WS publishable: tunnel panel listed; tunnel
 	// subscription only where an endpoint is served.
@@ -233,11 +230,8 @@ func TestAuditTelegramEntranceTruth(t *testing.T) {
 	if e.tunnelPanel == "" {
 		t.Fatal("live tunnel panel entrance missing")
 	}
-	if reachSubEndpoint(s) && e.tunnelSub == "" {
+	if e.tunnelSub == "" {
 		t.Fatal("live tunnel subscription missing")
-	}
-	if !reachSubEndpoint(s) && e.tunnelSub != "" {
-		t.Fatal("account mode listed tunnel subscription")
 	}
 	// Panel-only: panel entrance yes, tunnel subscription never,
 	// and the note must not contradict the card.
@@ -283,13 +277,11 @@ func TestAuditBadgeActualState(t *testing.T) {
 	// Engine built but TCP inbound never bound.
 	s.noteEngineBuilt(s.currentForm(), false, false, false)
 	badges, nodes, _ := s.reachConsoleParts("/x", "csrf")
-	if reachDirectCap(s) {
-		if !strings.Contains(nodes, "未运行 · 未公布") {
-			t.Fatalf("unbound inbound not badged unrunning: %s", nodes)
-		}
-		if strings.Contains(badges, "运行中</span>") && !strings.Contains(badges, "/") {
-			t.Fatalf("header claims all running: %s", badges)
-		}
+	if !strings.Contains(nodes, "未运行 · 未公布") {
+		t.Fatalf("unbound inbound not badged unrunning: %s", nodes)
+	}
+	if strings.Contains(badges, "运行中</span>") && !strings.Contains(badges, "/") {
+		t.Fatalf("header claims all running: %s", badges)
 	}
 }
 
@@ -298,7 +290,7 @@ func TestAuditFakeStartRestartRejected(t *testing.T) {
 	s := reachTestState(t)
 	t.Setenv("TUNNEL_ENABLE", "0") // explicit off: WS cannot start
 	_, nodes, _ := s.reachConsoleParts("/x", "csrf")
-	if !strings.Contains(nodes, "隧道已显式关闭") {
+	if !strings.Contains(nodes, "隧道开关为关") {
 		t.Fatalf("blocked reason missing in WS row: %s", nodes)
 	}
 	secret := s.adminSecretPath()

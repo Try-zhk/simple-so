@@ -1,8 +1,9 @@
 package main
 
 // Patrol-cats state alignment: store .db -> .json dual-read migration,
-// engine cache .c3 -> driftline-cache.db, leaderboard file present from
-// first load, and restart recovery across all three.
+// legacy cache .c3 retirement (driftline-cache.db is the launcher's
+// verified-engine cache and is never claimed or opened here),
+// leaderboard file present from first load, and restart recovery.
 
 import (
 	"encoding/base64"
@@ -49,22 +50,33 @@ func TestStoreLegacyDBMigratesToJSON(t *testing.T) {
 	}
 }
 
-func TestCacheLegacyNameMigrates(t *testing.T) {
+// The old numbered cache (.c3, the former sing-box bbolt file)
+// retires to the readable legacy name; driftline-cache.db -- the
+// launcher's verified-engine cache -- is neither created nor
+// touched by the retirement.
+func TestCacheLegacyNameRetires(t *testing.T) {
 	dir := tempDirRetry(t)
 	s := &runtimeState{runtimeDir: dir}
 	if err := os.WriteFile(filepath.Join(dir, ".c3"), []byte("cache-bytes"), 0660); err != nil {
 		t.Fatal(err)
 	}
-	got := s.statePath("cache.db")
-	if filepath.Base(got) != "driftline-cache.db" {
-		t.Fatalf("cache path = %s", got)
-	}
-	raw, err := os.ReadFile(got)
+	s.retireLegacyCache()
+	raw, err := os.ReadFile(filepath.Join(dir, "driftline-cache-legacy.db"))
 	if err != nil || string(raw) != "cache-bytes" {
-		t.Fatalf("migrated cache = %q, %v", raw, err)
+		t.Fatalf("retired cache = %q, %v", raw, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".c3")); !os.IsNotExist(err) {
 		t.Fatalf("legacy cache name still present")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "driftline-cache.db")); !os.IsNotExist(err) {
+		t.Fatalf("engine cache created by retirement")
+	}
+	info, err := os.Stat(filepath.Join(dir, "driftline-cache-legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("retired cache mode = %o, want 600", info.Mode().Perm())
 	}
 }
 
@@ -98,7 +110,9 @@ func TestLeaderboardFileAppearsOnFirstLoad(t *testing.T) {
 // Regression (patrol-cats P1): identity fragments are normally
 // absent once merged into the store, while a legacy .c3 cache may
 // still be present. Asking for any other state file first must not
-// claim the cache for it; the cache then migrates byte-identical.
+// claim the cache for it; the cache then retires byte-identical
+// under the legacy name, and the launcher's engine cache beside
+// it is left exactly as it was.
 func TestStatePathDoesNotClaimCacheForIdentity(t *testing.T) {
 	dir := tempDirRetry(t)
 	s := &runtimeState{runtimeDir: dir}
@@ -118,55 +132,66 @@ func TestStatePathDoesNotClaimCacheForIdentity(t *testing.T) {
 			t.Fatalf("fragment %s created from cache", fragment)
 		}
 	}
-	got := s.statePath("cache.db")
-	raw, err = os.ReadFile(got)
-	if err != nil || string(raw) != string(cache) {
-		t.Fatalf("migrated cache = %q, %v", raw, err)
-	}
-}
-
-// Both cache names present: the readable cache wins untouched and
-// the differing legacy cache is preserved under a readable legacy
-// name, never deleted and never left hidden.
-func TestCacheBothPresentPreservesLegacy(t *testing.T) {
-	dir := tempDirRetry(t)
-	s := &runtimeState{runtimeDir: dir}
-	if err := os.WriteFile(filepath.Join(dir, "driftline-cache.db"), []byte("current"), 0600); err != nil {
+	engineCache := []byte("\x7fELF-verified-engine-bytes")
+	if err := os.WriteFile(filepath.Join(dir, "driftline-cache.db"), engineCache, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".c3"), []byte("older-cache"), 0660); err != nil {
-		t.Fatal(err)
-	}
-	got := s.statePath("cache.db")
-	raw, err := os.ReadFile(got)
-	if err != nil || string(raw) != "current" {
-		t.Fatalf("current cache = %q, %v", raw, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".c3")); !os.IsNotExist(err) {
-		t.Fatalf("hidden legacy cache still present")
-	}
+	s.retireLegacyCache()
 	raw, err = os.ReadFile(filepath.Join(dir, "driftline-cache-legacy.db"))
-	if err != nil || string(raw) != "older-cache" {
-		t.Fatalf("preserved legacy cache = %q, %v", raw, err)
+	if err != nil || string(raw) != string(cache) {
+		t.Fatalf("retired cache = %q, %v", raw, err)
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, "driftline-cache.db"))
+	if err != nil || string(raw) != string(engineCache) {
+		t.Fatalf("engine cache altered by retirement: %q, %v", raw, err)
 	}
 }
 
-// Both cache names present with identical bytes: the duplicate is
-// removed, which loses nothing.
-func TestCacheBothPresentIdenticalRemoved(t *testing.T) {
+// A differing legacy cache already retired: .c3 is left in place
+// rather than overwriting either copy, and the launcher's engine
+// cache is not consulted or altered.
+func TestCacheRetireKeepsDifferingLegacy(t *testing.T) {
 	dir := tempDirRetry(t)
 	s := &runtimeState{runtimeDir: dir}
-	for _, name := range []string{"driftline-cache.db", ".c3"} {
+	for name, body := range map[string]string{
+		"driftline-cache.db":        "verified-engine",
+		"driftline-cache-legacy.db": "older-cache",
+		".c3":                       "numbered-cache",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.retireLegacyCache()
+	for name, want := range map[string]string{
+		"driftline-cache.db":        "verified-engine",
+		"driftline-cache-legacy.db": "older-cache",
+		".c3":                       "numbered-cache",
+	} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(raw) != want {
+			t.Fatalf("%s = %q, %v; want %q untouched", name, raw, err, want)
+		}
+	}
+}
+
+// .c3 identical to the already-retired legacy cache: the duplicate
+// is removed, which loses nothing.
+func TestCacheRetireIdenticalRemoved(t *testing.T) {
+	dir := tempDirRetry(t)
+	s := &runtimeState{runtimeDir: dir}
+	for _, name := range []string{"driftline-cache-legacy.db", ".c3"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("same"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_ = s.statePath("cache.db")
+	s.retireLegacyCache()
 	if _, err := os.Stat(filepath.Join(dir, ".c3")); !os.IsNotExist(err) {
 		t.Fatalf("identical legacy cache still present")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "driftline-cache-legacy.db")); !os.IsNotExist(err) {
-		t.Fatalf("legacy backup created for identical cache")
+	raw, err := os.ReadFile(filepath.Join(dir, "driftline-cache-legacy.db"))
+	if err != nil || string(raw) != "same" {
+		t.Fatalf("legacy cache = %q, %v", raw, err)
 	}
 }
 

@@ -102,6 +102,15 @@ SELF_REPORT = COMMON_SELF_REPORT
 # node 52224B;敏感词/长行/base64白名单不放宽(cgroup
 # 词已从启动器注释清除,Buffer.from 只加旋钮改写两处
 # 精确形态)。再涨仍须重新归因。
+# .prev 搬家归因:已验证引擎缓存由部署根目录
+# driftline-engine.so.prev 改落 .local/state/
+# driftline-cache.db(About 已宣称 engine cache),两
+# 启动器各加一次性迁移认领(合格才 rename、记录键
+# _prev_engine 不变、搬不动旧件保留回退),实测 py
+# thin 1810 行 89382B、node thin 1859 行 81093B。
+# 字节上限各 +3072 至 py 90112、node 81920;行数上限
+# 不变,敏感词/长行/base64 白名单不放宽。再涨仍须
+# 重新归因。
 THIN_LINE_LIMIT = {"python": 1860, "node": 1860}
 
 # 行数伴随指标（防并行游戏化，2026-12-14 明镜复审 P0-4）：
@@ -117,8 +126,8 @@ THIN_LINE_LIMIT = {"python": 1860, "node": 1860}
 # 每文件约 +200B），node thin 34816->35328、offline py
 # 26624->27136；防膨胀意图不变，再涨仍须重新归因。
 SIZE_LIMITS = {  # (字节上限, >200 字符行数上限, 最长行上限)
-    ("thin", "python"): (87040, 2, 1748),
-    ("thin", "node"): (78848, 2, 256),
+    ("thin", "python"): (90112, 2, 1748),
+    ("thin", "node"): (81920, 2, 256),
     ("offline", "python"): (53248, 2, 1748),
     ("offline", "node"): (52224, 2, 256),
 }

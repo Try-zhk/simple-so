@@ -196,10 +196,13 @@ def main():
         # And every state file must be in sealed form (markerless raw
         # blob for state, legacy prefix only where .c7 still uses it).
         #
-        # driftline-cache.db is the engine's own cache: a bbolt database sing-box opens and
-        # writes directly, holding resolved names and addresses. It cannot be
-        # sealed without breaking the engine, and it holds no credential -- so
-        # it is excluded here and noted rather than counted as a failure.
+        # driftline-cache.db is the launcher's verified-engine cache
+        # (the About page's "engine cache"): a plain engine copy the
+        # thin launcher keeps for rollback. It cannot be sealed
+        # without breaking that rollback, and it holds no credential
+        # -- so it is excluded here and noted rather than counted as
+        # a failure. The old numbered cache (.c3) retires to
+        # driftline-cache-legacy.db and is likewise excluded.
         # Current form: fragments merged into driftline-store.json (JSON
         # container of sealed blobs), settings in driftline-settings.dat.
         # Legacy .c fragments may still exist mid-migration.

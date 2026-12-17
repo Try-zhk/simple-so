@@ -141,10 +141,10 @@ func (s *runtimeState) mediaRT() *mediaRuntime {
 // publicly linked.
 func (s *runtimeState) mediaEnabled() bool {
 	v := strings.ToLower(strings.TrimSpace(s.getEnv("MEDIA_ENABLE", "")))
-	switch v {
-	case "", "1", "true", "yes", "on", "enable", "enabled":
+	switch {
+	case v == "" || v == "enable" || envTruthy(v):
 		return true
-	case "0", "false", "no", "off", "disable", "disabled":
+	case v == "disable" || envExplicitOff(v):
 		return false
 	}
 	rt := s.mediaRT()
@@ -168,10 +168,10 @@ func (s *runtimeState) mediaEnabled() bool {
 func (s *runtimeState) mediaPublicFetchEnabled() bool {
 	v := strings.ToLower(strings.TrimSpace(
 		s.getEnv("MEDIA_PUBLIC_FETCH", "")))
-	switch v {
-	case "", "1", "true", "yes", "on", "enable", "enabled":
+	switch {
+	case v == "" || v == "enable" || envTruthy(v):
 		return true
-	case "0", "false", "no", "off", "disable", "disabled":
+	case v == "disable" || envExplicitOff(v):
 		return false
 	}
 	rt := s.mediaRT()
@@ -1981,9 +1981,9 @@ func (s *runtimeState) mediaStream(bw *bufio.Writer, req *requestHead, keep bool
 }
 
 func (s *runtimeState) mediaImg(bw *bufio.Writer, req *requestHead, keep bool) bool {
-	switch strings.ToLower(strings.TrimSpace(
-		s.getEnv("MEDIA_PUBLIC_IMG", ""))) {
-	case "1", "true", "yes", "on", "enable", "enabled":
+	switch v := strings.ToLower(strings.TrimSpace(
+		s.getEnv("MEDIA_PUBLIC_IMG", ""))); {
+	case v == "enable" || envTruthy(v):
 	default:
 		s.writeError(bw, req, 404, keep)
 		return keep

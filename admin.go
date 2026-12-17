@@ -109,17 +109,14 @@ func adminPathCollides(a, b string) bool {
 // so a path chosen in single mode cannot become a collision
 // when CHANNEL_PROTOCOL later switches.
 func adminReservedWSPaths(s *runtimeState) []string {
-	return reachWSPaths(s)
+	return []string{"/ws"}
 }
 
 // adminReservedHookPaths is every webhook receive path a
 // configured door/subscription path must not collide with
 // (heying reserves both seed states; small/big have none).
 func adminReservedHookPaths(s *runtimeState) []string {
-	if hook := reachHookPath(s); hook != "" {
-		return []string{hook}
-	}
-	return nil
+	return nil // plain form: no webhook receive path
 }
 
 // adminPathProblem reports why a configured ADMIN_PATH cannot be
@@ -3049,6 +3046,19 @@ func adminSelectDefault(key string) string {
 // to -- including code defaults a plain env read misses (the
 // big-mouse UDP_BRUTAL default-on, empty-means-on toggles, the
 // tunnel toggle following TUNNEL_SECRET/PUBLIC_HOST presence).
+// adminToggleDefaultOn is the code default of a toggle field when
+// nothing is configured, so the console displays (and an unchanged
+// save compares against) the real effective state instead of the
+// empty environment.
+func adminToggleDefaultOn(key string) bool {
+	switch key {
+	case "NOTIFY_ON", "SIM_PLAYERS", "UDP_GAME", "UDP_LAX", "MEDIA_ENABLE",
+		"MEDIA_PUBLIC_FETCH":
+		return true
+	}
+	return false
+}
+
 func (s *runtimeState) adminFieldCurrent(f adminField) string {
 	switch f.key {
 	case "TUNNEL_ENABLE":
@@ -3089,10 +3099,10 @@ func (s *runtimeState) adminFieldCurrent(f adminField) string {
 	val := s.adminFieldValue(f)
 	switch f.kind {
 	case "toggle":
-		switch strings.ToLower(val) {
-		case "1", "true", "yes", "on", "enabled":
+		if envTruthy(val) {
 			return "1"
-		case "0", "false", "no", "off", "disabled":
+		}
+		if envExplicitOff(val) {
 			return "0"
 		}
 		if val != "" && f.key == "NOTIFY_ON" {
@@ -3375,15 +3385,11 @@ func (s *runtimeState) adminSettingsFormMsg(scope, base, csrf, msg string) strin
 			} else {
 				b.WriteString("<p class=\"note\">已在面板环境变量里设置，如需修改请改面板变量后重启。</p>")
 			}
-		} else if secret && (f.key == "NODE_TCP" || f.key == "NODE_UDP") && !reachDirectCap(s) {
-			b.WriteString("<p class=\"note\">直连未启用（策略关闭/当前配置不含），此开关暂不生效；先在设置里开启直连再调它。</p>")
-		} else if secret && f.key == "NODE_UDP" && !reachHy2Cap(s) {
-			b.WriteString("<p class=\"note\">当前配置未包含 UDP 直连，此开关不生效。</p>")
 		} else if secret && f.key == "NODE_WS" && s.tunnelIntent().explicitOff {
 			if s.tunnelIntent().offline {
 				b.WriteString("<p class=\"note\">离线硬关闭中；NODE_WS=on 会在离线解除后请求起隧道，隧道接入开关已按此显示，可在上方先拨关。</p>")
 			} else {
-				b.WriteString("<p class=\"note\">隧道已显式关闭，此开关压不过它；先开隧道接入再调它。</p>")
+				b.WriteString("<p class=\"note\">隧道开关为关（0 或不可识别的值），此开关压不过它；先开隧道接入再调它。</p>")
 			}
 		} else if secret && f.key == "TUNNEL_ENABLE" && s.getEnv("TUNNEL_MODE", "") != "" {
 			b.WriteString("<p class=\"note\">存量隧道模式已忽略：隧道由上方开关决定，成对凭据+固定域名=固定，否则临时；保存任意设置即自动清除存量模式。离线硬关闭时还须先解除离线。</p>")
@@ -3391,7 +3397,7 @@ func (s *runtimeState) adminSettingsFormMsg(scope, base, csrf, msg string) strin
 			b.WriteString("<p class=\"note\">隧道被 OFFLINE/DISABLE_ARGO 硬关闭，此开关现在压不过它；上方显示的是已保存的开关值，离线解除后将按它生效，可在此先改好。</p>")
 		} else if secret && (f.key == "TUNNEL_SECRET" || f.key == "PUBLIC_HOST") &&
 			s.tunnelIntent().explicitOff && !s.tunnelIntent().offline {
-			b.WriteString("<p class=\"note\">隧道当前显式关闭：填好凭据保存也不会启动，先打开隧道接入再保存。</p>")
+			b.WriteString("<p class=\"note\">隧道开关当前为关：填好凭据保存也不会启动，先打开隧道接入再保存。</p>")
 		} else if secret && s.envSourceLayer(f.key) == "default" && val != "" {
 			b.WriteString("<p class=\"note\">当前值来自构建/启动器默认值；改动保存后以控制台为准，清空保存恢复默认值。</p>")
 		} else if (notifyConsoleKey(f.key) || rotationKey(f.key)) &&

@@ -789,9 +789,26 @@ func (s *runtimeState) configValue(key string) string {
 	return s.getEnv(key, "")
 }
 
+// envTruthy / envExplicitOff are the one truth-spelling table
+// for the whole core: readers and console display both judge
+// by these, so a spelling can never display on while the
+// reader treats it as off (or the reverse). Deliberate
+// exceptions, each with its own contract: parseLowMemRaw
+// (tri-state + numeric + y/n, mirrored in the tunnel runtime),
+// media enable/disable (fail-closed on garbage, layered on
+// top of these), AS_TAG (value-or-off), and the separate
+// tunnelwrap/notifygate binaries.
 func envTruthy(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes", "on", "enabled":
+		return true
+	}
+	return false
+}
+
+func envExplicitOff(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "false", "no", "off", "disabled":
 		return true
 	}
 	return false

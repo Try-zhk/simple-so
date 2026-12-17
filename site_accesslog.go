@@ -558,9 +558,10 @@ func (s *runtimeState) logStartup() {
 		verifiedBytes += entry.Bytes
 	}
 
-	// The server state files, one logical file per row with its
-	// legacy name as fallback: the store, the leaderboard, the
-	// engine cache and the session export in the state directory,
+	// The server state files, one logical file per row (the store
+	// keeps its legacy name as fallback): the store, the
+	// leaderboard, the engine cache, its retired legacy names and
+	// the session export in the state directory,
 	// settings in the deployment root. Each present file is
 	// opened, counted once and hashed, so the count matches the
 	// directory listing; contents are never parsed or logged.
@@ -573,8 +574,9 @@ func (s *runtimeState) logStartup() {
 		{s.runtimeDir, []string{"driftline-store.json", "driftline-store.db"}},
 		{s.runtimeDir, []string{"driftline-store.json.bak"}},
 		{s.runtimeDir, []string{"driftline.json"}},
-		{s.runtimeDir, []string{"driftline-cache.db", ".c3"}},
+		{s.runtimeDir, []string{"driftline-cache.db"}},
 		{s.runtimeDir, []string{"driftline-cache-legacy.db"}},
+		{s.runtimeDir, []string{".c3"}},
 		{s.runtimeDir, []string{"driftline-assets.json"}},
 		{s.runtimeDir, []string{"session.dat"}},
 		{s.baseDir, []string{"driftline-settings.dat"}},

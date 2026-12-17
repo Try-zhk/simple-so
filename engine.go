@@ -9,8 +9,6 @@ import (
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -375,13 +373,6 @@ func (s *runtimeState) startEmbeddedEngine() error {
 	buildGen := s.runGen
 	buildRunning := s.running
 	s.mu.RUnlock()
-	cacheDB := filepath.ToSlash(s.statePath("cache.db"))
-	// The engine creates its cache with the process umask (0660 in
-	// listings); every neighbour in the state directory is 0600.
-	// Tighten an existing cache before the engine opens it, and
-	// again after a successful start for a freshly created one.
-	_ = os.Chmod(cacheDB, 0600)
-
 	// The certificate and key are handed to the engine as PEM strings, not as
 	// paths.
 	//
@@ -526,15 +517,17 @@ func (s *runtimeState) startEmbeddedEngine() error {
 				"default_domain_resolver": "remote",
 			},
 			"experimental": map[string]interface{}{
-				// store_rdrc caches rule-set domain matches. This config has no
-				// rule-sets at all, so it could never populate, yet it still opened
-				// and wrote the file every boot. Off. The cache file itself is
-				// a bbolt mmap whose pages count against the cgroup limit; on
-				// the 128 MB profile that is memory the heap then cannot use,
-				// for a cache nothing reads. Off there too.
+				// The cache file stays off on every profile: no store_*
+				// consumer exists in this config (no rule-sets for
+				// store_rdrc to cache), so it only ever opened and
+				// wrote a bbolt mmap whose pages count against the
+				// cgroup limit, for a cache nothing reads. It must
+				// also never point at driftline-cache.db again: that
+				// name is the launcher's verified-engine cache (the
+				// About page's "engine cache"), and opening it as a
+				// database would destroy the rollback engine.
 				"cache_file": map[string]interface{}{
-					"enabled": !lowMemMode,
-					"path":    cacheDB,
+					"enabled": false,
 				},
 			},
 		}
@@ -631,7 +624,6 @@ func (s *runtimeState) startEmbeddedEngine() error {
 			// bind-failure retry). Under a rebuild claim the
 			// busy guard defers this to the claim release.
 			s.syncUDPHeartbeat()
-			_ = os.Chmod(cacheDB, 0600)
 			return nil
 		}
 		lastErr = err

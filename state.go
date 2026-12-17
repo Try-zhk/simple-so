@@ -251,10 +251,12 @@ var app = &runtimeState{
 
 // neutralNames hides what each state file is for. The descriptive names are
 // still honoured on disk so an upgrade does not lose the instance identity.
+// There is deliberately no cache entry: driftline-cache.db is the
+// launcher's verified-engine cache, not an engine state file, and
+// nothing here may claim, rename onto, or open it.
 var neutralNames = map[string]string{
 	"tls.crt":     ".c1",
 	"tls.key":     ".c2",
-	"cache.db":    "driftline-cache.db",
 	"machine.id":  ".c4",
 	"state.dat":   ".c5",
 	"reach.dat":   ".c6",
@@ -283,46 +285,31 @@ func (s *runtimeState) statePath(legacy string) string {
 	}
 	current := filepath.Join(s.runtimeDir, name)
 	if _, err := os.Stat(current); err != nil {
-		// Honour every previous on-disk name, newest first: the
-		// descriptive name and, for the engine cache only, the
-		// numbered name it carried before it was given a readable
-		// one. The numbered cache name must never be claimed for
-		// any other state file: identity fragments are normally
-		// absent once merged into the store, and claiming the
-		// cache for one of them would destroy its contents.
-		candidates := []string{legacy}
-		if legacy == "cache.db" {
-			candidates = append(candidates, ".c3")
-		}
-		for _, old := range candidates {
-			previous := filepath.Join(s.runtimeDir, old)
-			if old == name {
-				continue
-			}
+		// Honour the previous descriptive name on first access.
+		// The numbered legacy cache name (.c3) is never claimed
+		// here: identity fragments are normally absent once
+		// merged into the store, and claiming the old cache for
+		// one of them would destroy its contents. retireLegacyCache
+		// owns .c3.
+		if previous := filepath.Join(s.runtimeDir, legacy); legacy != name {
 			if _, err := os.Stat(previous); err == nil {
-				if os.Rename(previous, current) == nil &&
-					legacy == "cache.db" {
-					// The numbered cache name predates the
-					// 0600 state-file norm; tighten on
-					// migration so a stock install does
-					// not keep a group-readable cache.
-					_ = os.Chmod(current, 0600)
-				}
-				break
+				_ = os.Rename(previous, current)
 			}
 		}
-	} else if legacy == "cache.db" {
-		_ = os.Chmod(current, 0600)
-		s.retireLegacyCache(current)
 	}
 	return current
 }
 
-// retireLegacyCache clears the numbered cache name when the readable
-// cache already exists, without losing data: an empty or identical
-// leftover is removed, a differing one is kept under a readable
-// legacy name instead of being deleted or left hidden.
-func (s *runtimeState) retireLegacyCache(current string) {
+// retireLegacyCache retires the numbered cache name (.c3, the old
+// sing-box bbolt cache) without losing data and without ever
+// touching driftline-cache.db, which now holds the launcher's
+// verified-engine cache: an empty leftover is removed, a differing
+// one is kept under the readable legacy name the About page
+// mentions instead of being deleted or left hidden, and an
+// identical duplicate of that legacy file is removed. When a
+// differing legacy file already exists, .c3 is left in place
+// rather than overwriting either copy.
+func (s *runtimeState) retireLegacyCache() {
 	old := filepath.Join(s.runtimeDir, ".c3")
 	rawOld, err := os.ReadFile(old)
 	if err != nil {
@@ -332,16 +319,15 @@ func (s *runtimeState) retireLegacyCache(current string) {
 		_ = os.Remove(old)
 		return
 	}
-	if rawCurrent, err := os.ReadFile(current); err == nil &&
-		bytes.Equal(rawOld, rawCurrent) {
-		_ = os.Remove(old)
+	legacy := filepath.Join(s.runtimeDir, "driftline-cache-legacy.db")
+	if rawLegacy, err := os.ReadFile(legacy); err == nil {
+		if bytes.Equal(rawOld, rawLegacy) {
+			_ = os.Remove(old)
+		}
 		return
 	}
-	legacy := filepath.Join(s.runtimeDir, "driftline-cache-legacy.db")
-	if _, err := os.Stat(legacy); err != nil {
-		if os.Rename(old, legacy) == nil {
-			_ = os.Chmod(legacy, 0600)
-		}
+	if os.Rename(old, legacy) == nil {
+		_ = os.Chmod(legacy, 0600)
 	}
 }
 
@@ -371,11 +357,7 @@ func logf(level, format string, args ...interface{}) {
 // discipline is unchanged: no logf call site holds s.mu (see the audit in
 // the report), and getEnv takes only a read lock.
 func debugEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(app.getEnv("DEBUG_LOG", ""))) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
+	return envTruthy(app.getEnv("DEBUG_LOG", ""))
 }
 
 // debugf is a no-op unless DEBUG_LOG is set.
@@ -403,7 +385,7 @@ func redact(text string) string {
 	if text == "" {
 		return ""
 	}
-	if v := strings.ToLower(strings.TrimSpace(app.getEnv("TUNNEL_DEBUG", ""))); v == "1" || v == "true" || v == "yes" {
+	if envTruthy(app.getEnv("TUNNEL_DEBUG", "")) {
 		return text
 	}
 	for _, key := range []string{"TUNNEL_SECRET", "NOTIFY_TOKEN",

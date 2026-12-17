@@ -53,6 +53,11 @@ func (s *runtimeState) initConfig() error {
 		return fmt.Errorf("state directory %q is not writable (check APP_BASE_DIR): %w", s.runtimeDir, err)
 	}
 	_ = os.Remove(probe)
+	// Retire the old numbered cache name (.c3) to the readable
+	// legacy name once the state directory is known writable.
+	// driftline-cache.db itself is the launcher's engine cache
+	// and is never touched here.
+	s.retireLegacyCache()
 
 	s.uuid = s.resolveStableUUID()
 
@@ -168,8 +173,7 @@ func (s *runtimeState) initConfig() error {
 	s.realitySNI = s.getEnv("TLS_SNI", "www.iij.ad.jp")
 	s.hy2SNI = s.getEnv("UDP_SNI", "www.bing.com")
 
-	obfsFlag := strings.ToLower(s.getEnv("UDP_MASK", "false"))
-	s.hy2Obfs = obfsFlag == "1" || obfsFlag == "true" || obfsFlag == "yes" || obfsFlag == "on"
+	s.hy2Obfs = envTruthy(s.getEnv("UDP_MASK", "false"))
 	// The salamander password is derived from the REALITY private key, the
 	// way the subscription path is -- not from the UUID. The UUID used to
 	// be SHA-256("ip|"+public IP), so the old derivation (SHA-256(uuid|obfs))
@@ -196,8 +200,7 @@ func (s *runtimeState) initConfig() error {
 	// UDP_DOWN_MBPS caps the phone's upload rate (server receive rate).
 	// With Brutal on and no explicit caps, they default to 100 / 50 so a
 	// client that declares an absurd number cannot flood the link.
-	brutalFlag := strings.ToLower(s.getEnv("UDP_BRUTAL", udpBrutalDefault))
-	s.hy2Brutal = brutalFlag == "1" || brutalFlag == "true" || brutalFlag == "yes" || brutalFlag == "on"
+	s.hy2Brutal = envTruthy(s.getEnv("UDP_BRUTAL", udpBrutalDefault))
 	if n, err := strconv.Atoi(s.getEnv("UDP_UP_MBPS", "")); err == nil && n > 0 {
 		s.hy2UpMbps = n
 	}
@@ -231,10 +234,10 @@ func (s *runtimeState) initConfig() error {
 	s.nodeTag = s.getEnv("NODE_PREFIX", "")
 
 	subFile := strings.TrimSpace(s.getEnv("EXPORT_FILE", ""))
-	switch strings.ToLower(subFile) {
-	case "0", "false", "no", "off":
+	switch {
+	case envExplicitOff(subFile):
 		subFile = ""
-	case "", "1", "true", "yes", "on":
+	case subFile == "" || envTruthy(subFile):
 		subFile = filepath.Join(defaultSubDir, defaultSubName)
 		// One-time move from the old scratch-directory home.
 		oldSub := filepath.Join(s.baseDir, ".tmp", "session.tmp")

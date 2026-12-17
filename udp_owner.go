@@ -27,10 +27,7 @@ package main
 // standalone answering stays on with HY2 off (no obfuscation
 // object); the status line says so.
 
-import (
-	"strings"
-	"sync"
-)
+import "sync"
 
 type udpOwner int32
 
@@ -126,16 +123,8 @@ func decideUDPPlan(f udpFacts) udpPlan {
 // does not un-obfuscate the running inbound until restart, so
 // diversion must stay off while it is set.
 func (s *runtimeState) udpGateFacts() (gameOn, maskOn bool) {
-	gameOn = true
-	switch strings.ToLower(strings.TrimSpace(s.getEnv("UDP_GAME", ""))) {
-	case "0", "false", "no", "off":
-		gameOn = false
-	}
-	maskOn = s.hy2Obfs
-	switch strings.ToLower(strings.TrimSpace(s.getEnv("UDP_MASK", ""))) {
-	case "1", "true", "yes", "on":
-		maskOn = true
-	}
+	gameOn = !envExplicitOff(s.getEnv("UDP_GAME", ""))
+	maskOn = s.hy2Obfs || envTruthy(s.getEnv("UDP_MASK", ""))
 	return gameOn, maskOn
 }
 

@@ -120,32 +120,43 @@ func TestBugfixDResourceTierBothWays(t *testing.T) {
 	}
 }
 
-// TUNNEL_MODE 墓碑：面板 TUNNEL_MODE=off，控制台开隧道记录
-// 空墓碑，重启回放必须把 environ 的 off 清掉（逃生口）。
+// TUNNEL_MODE 回放日落：settings 里的存量模式（含空墓碑）
+// 不再回放 environ，environ 里的存量模式原样留着也只是
+// 惰性值（DecideTunnel 不读）；relay 开关回放不受影响。
 func TestBugfixDTunnelModeTombstoneReplay(t *testing.T) {
 	bootSettingsFixture(t, "RELAY_CONSOLE=1\nTUNNEL_ENABLE=1\nTUNNEL_MODE=\n")
 	t.Setenv("TUNNEL_MODE", "off")
 	_ = lowMemWanted(512 << 20)
-	if got := os.Getenv("TUNNEL_MODE"); got != "" {
-		t.Fatalf("tombstone did not clear env TUNNEL_MODE=off, got %q", got)
+	if got := os.Getenv("TUNNEL_MODE"); got != "off" {
+		t.Fatalf("retired TUNNEL_MODE replayed/cleared, got %q want untouched off", got)
 	}
 	if got := os.Getenv("TUNNEL_ENABLE"); got != "1" {
 		t.Fatalf("relay TUNNEL_ENABLE not replayed, got %q", got)
 	}
 }
 
-// 合影只改模式不夺所有权：settings 里 TUNNEL_MODE=off 而无
-// RELAY_CONSOLE，面板旧模式 quick 不得在重启后复活。
+// 无所有权标记的存量 TUNNEL_MODE=off 同样不回放、不压
+// 面板值：它在任何一层都不再是决定。
 func TestBugfixDTunnelModeOnlySaveReplay(t *testing.T) {
 	bootSettingsFixture(t, "TUNNEL_MODE=off\n")
 	t.Setenv("TUNNEL_MODE", "quick")
 	_ = lowMemWanted(512 << 20)
-	if got := os.Getenv("TUNNEL_MODE"); got != "off" {
-		t.Fatalf("console TUNNEL_MODE=off resurrected as %q", got)
+	if got := os.Getenv("TUNNEL_MODE"); got != "quick" {
+		t.Fatalf("retired TUNNEL_MODE replayed over panel value: %q", got)
+	}
+	// Stock mode=off must not park the lone-host downgrade:
+	// the switch (unset = on) is the only off.
+	bootSettingsFixture(t, "")
+	t.Setenv("TUNNEL_MODE", "off")
+	t.Setenv("PUBLIC_HOST", "lone.example.test")
+	_ = lowMemWanted(512 << 20)
+	if os.Getenv("PUBLIC_HOST") != "" || os.Getenv("TUNNEL_ENABLE") != "1" {
+		t.Fatalf("mode=off parked lone-host fallback: PUBLIC_HOST=%q TUNNEL_ENABLE=%q",
+			os.Getenv("PUBLIC_HOST"), os.Getenv("TUNNEL_ENABLE"))
 	}
 }
 
-// relay 所有权回放含 TUNNEL_MODE 与别名清理：控制台保存的
+// relay 所有权回放与别名清理（TUNNEL_MODE 不回放）：控制台保存的
 // 固定隧道凭据/域名压过面板旧值，旧拼写不许带回。
 func TestBugfixDRelayReplayClearsAliases(t *testing.T) {
 	bootSettingsFixture(t, "RELAY_CONSOLE=1\nTUNNEL_MODE=fixed\n"+
@@ -154,7 +165,7 @@ func TestBugfixDRelayReplayClearsAliases(t *testing.T) {
 	t.Setenv("ARGO_AUTH", "stale-token")
 	t.Setenv("ARGO_DOMAIN", "stale.example.test")
 	_ = lowMemWanted(512 << 20)
-	if os.Getenv("TUNNEL_MODE") != "fixed" ||
+	if os.Getenv("TUNNEL_MODE") != "quick" ||
 		os.Getenv("TUNNEL_SECRET") != "console-token" ||
 		os.Getenv("PUBLIC_HOST") != "relay.example.test" {
 		t.Fatalf("relay replay wrong: mode=%q secret set=%v host=%q",
@@ -234,7 +245,7 @@ func TestBugfixDUnpairedTunnelValueRejected(t *testing.T) {
 	t.Setenv("TUNNEL_SECRET", "parked-token")
 	_ = lowMemWanted(512 << 20)
 	if os.Getenv("TUNNEL_SECRET") == "" {
-		t.Fatal("parked token under TUNNEL_MODE=off must not be cleared")
+		t.Fatal("lone token under stock TUNNEL_MODE=off must not be cleared")
 	}
 
 	// Explicit off parks a lone fixed hostname too: not cleared,

@@ -43,16 +43,11 @@ func (s *runtimeState) nodeBlockedReason(proto string) string {
 		case in.intent.offline:
 			return "隧道被 OFFLINE/DISABLE_ARGO 硬关闭，任何开关压不过；改面板变量并重启后才能启动"
 		case in.intent.explicitOff:
-			return "隧道已显式关闭（TUNNEL_ENABLE=0），先开隧道接入再启动"
+			return "隧道开关为关（TUNNEL_ENABLE=0 或不可识别的值），先开隧道接入再启动"
 		case in.offlineForm:
 			return "当前配置无隧道组件，启动不了"
-		case s.fixedTunnelHalfPairReason() != "":
-			// Fixed mode refuses an incomplete pair instead
-			// of degrading to quick: 启动 would write "on"
-			// into a start that always refuses. Disable it
-			// and name the missing half + the way out.
-			return linkConfigDeadGuidance(s.fixedTunnelHalfPairReason()) +
-				"；补齐前启动不了"
+			// A half pair is never blocked: it degrades to a
+			// quick tunnel (DecideTunnel), so 启动 stays live.
 		}
 	}
 	return ""
@@ -94,16 +89,13 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 	// --- node rows ---
 	pubTCP, pubUDP, pubWS := s.reachPublishable()
 	var nb strings.Builder
-	showTCP, showUDP, cardNote := reachCardPlan(s)
 	nb.WriteString(`<div class="card nodes">`)
-	if cardNote != "" {
-		nb.WriteString(`<p class="muted">` + html.EscapeString(cardNote) + `</p>`)
-	}
-	if showTCP {
+	{ // plain form: both direct cards always render
+
 		nb.WriteString(s.reachNodeCard(base, csrf, "tcp", "REALITY", "直连 TCP",
 			f.runTCP, pubTCP, f.cutTCPReason, in.nodeTCP, engineBuilt, liveTCP))
 	}
-	if showUDP {
+	{
 		reason := f.cutUDPReason
 		if f.runUDP && !certOK {
 			reason = "no-cert"
@@ -124,16 +116,20 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 	// only 502s.
 	wsLive := f.runWS && inboundLive && liveWS && s.tunnelLiveNow()
 	wsBlocked := s.nodeBlockedReason("ws")
-	halfPair := s.fixedTunnelHalfPairReason()
 	wsState := "已停用"
 	switch {
-	case f.runWS && halfPair != "":
-		wsState = "未公布：" + linkConfigDeadGuidance(halfPair)
-	case f.runWS && linkConfigDeadReason(linkFail):
+	case f.runWS && linkConfigDeadReason(linkFail) && s.relayPairComplete():
 		// Verdict is config-dead but the pair is complete
 		// now: stale refusal, not a missing half to fill.
 		wsState = "未公布：连接器未启动（" + linkFail +
 			"），配置已补齐，等重新连通或重启本节点"
+	case f.runWS && linkConfigDeadReason(linkFail):
+		// Pair still incomplete: the verdict is stale (a half
+		// pair degrades to quick now, never a refusal), but
+		// claiming 配置已补齐 would lie. Name the actual
+		// shape and the two ways out.
+		wsState = "未公布：连接器未启动（" + linkFail +
+			"），凭据与固定域名未成对；补齐成对走固定，或清掉已填的一半走临时，等重新连通或重启本节点"
 	case f.runWS && linkFail == "off" && f.wantConnector:
 		// Just enabled: off is the stale verdict the heal
 		// is already re-asserting against, not a closed
@@ -152,11 +148,9 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 		wsState = "未公布：连接器未通（" + linkFail +
 			"），等固定域名注册确认"
 	case wsLive && pubWS:
-		wsState = "运行中 · " + reachPublishWord(s)
+		wsState = "运行中 · 订阅公布"
 	case wsLive:
 		wsState = "运行中 · 未公布"
-	case halfPair != "" && in.nodeWS != "off":
-		wsState = "未公布：" + linkConfigDeadGuidance(halfPair)
 	case f.role == rolePanelOnly || f.role == rolePanelHook:
 		wsState = "已停用（面板专用隧道）"
 	case in.nodeWS == "off":
@@ -186,7 +180,7 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 		// the node stops left only a dead card.
 		wsDetail += ` ` + html.EscapeString(wsBlocked) + `。`
 	}
-	nb.WriteString(s.reachNodeRow(base, csrf, "ws", tunnelCardTitle, reachWSLabel(s),
+	nb.WriteString(s.reachNodeRow(base, csrf, "ws", tunnelCardTitle, "VMess-WS",
 		f.runWS, wsLive, in.nodeWS, wsBadge, wsBadgeOn, wsDetail))
 	nb.WriteString(`</div>`)
 
@@ -234,12 +228,12 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 			// fixed name under hard failure / warming /
 			// half-pair, and following it only 502'd.
 			state = tunnelDoorPrefix + argoDomain + s.adminSecretPath()
-		case halfPair != "":
-			state = linkConfigDeadGuidance(halfPair) +
-				"，面板隧道入口不可用"
-		case linkConfigDeadReason(linkFail):
+		case linkConfigDeadReason(linkFail) && s.relayPairComplete():
 			state = "连接器未启动（" + linkFail +
 				"），配置已补齐，等重新连通，面板隧道入口暂不可用"
+		case linkConfigDeadReason(linkFail):
+			state = "连接器未启动（" + linkFail +
+				"），凭据与固定域名未成对；补齐成对走固定，或清掉已填的一半走临时，面板隧道入口暂不可用"
 		case linkFail == "refused":
 			state = "连接器被拒绝（refused），长退避自动重试中，面板隧道入口暂不可用"
 		case hardConnectorFailure(linkFail):
@@ -270,18 +264,11 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 		}
 	} else {
 		b.WriteString(`<p class="muted">面板入口：直连（隧道未开启；没有直连入口的部署请开隧道接入，面板随隧道进来）。</p>`)
-		if halfPair != "" {
-			// Role off hides the entrance line above; the
-			// missing half still has to be named, or
-			// enabling the tunnel looks like the fix.
-			fmt.Fprintf(&b, `<p class="warn">%s。</p>`,
-				html.EscapeString(linkConfigDeadGuidance(halfPair)))
-		}
 	}
 	if in.intent.offline {
 		b.WriteString(`<p class="warn">隧道硬显式关闭（OFFLINE/DISABLE_ARGO），面板隧道入口不启用，任何开关都压不过；订阅只公布真正在跑的节点。</p>`)
 	} else if in.intent.explicitOff {
-		b.WriteString(`<p class="warn">隧道已显式关闭，面板走直连；订阅只公布真正在跑的节点。</p>`)
+		b.WriteString(`<p class="warn">隧道开关为关（0 或不可识别的值），面板走直连；订阅只公布真正在跑的节点。</p>`)
 	}
 	if engineErr != "" {
 		fmt.Fprintf(&b, `<p class="bad">引擎实际状态异常：%s，节点行与订阅已按实际服务状态标注。</p>`,
@@ -289,9 +276,6 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 	}
 	if f.comboNote == "offline-form" {
 		b.WriteString(`<p class="warn">当前配置无隧道组件，面板隧道入口不可用。</p>`)
-	}
-	if reachWebhookActive(s) {
-		b.WriteString(`<p class="muted">接收服务：运行中</p>`)
 	}
 	// Heartbeat status line: previously computed but never
 	// rendered (dead code), so a bind failure or UDP_GAME=0
@@ -311,7 +295,7 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 	// failure in the denominator (it gets its own badge), and
 	// a stale live flag on a stopped row never counts.
 	shown, running, manualOff := 0, 0, 0
-	if showTCP {
+	{
 		if in.nodeTCP == "off" {
 			manualOff++
 		}
@@ -322,7 +306,7 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 			}
 		}
 	}
-	if showUDP {
+	{
 		if in.nodeUDP == "off" {
 			manualOff++
 		}
@@ -752,7 +736,7 @@ func (s *runtimeState) respondReachAction(bw *bufio.Writer, req *requestHead,
 			in := s.currentFormInput()
 			if in.intent.explicitOff {
 				relayDecisionMu.Unlock()
-				return reject(409, "隧道已显式关闭，重启未执行。")
+				return reject(409, "隧道开关为关，重启未执行。")
 			}
 			if deriveForm(in).role == roleOff {
 				relayDecisionMu.Unlock()

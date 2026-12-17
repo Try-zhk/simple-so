@@ -621,16 +621,6 @@ func TestBugfix6AllChannelPathCollisions(t *testing.T) {
 			t.Fatalf("API_PATH %q not flagged as channel collision", p)
 		}
 	}
-	if hook := reachHookPath(s); hook != "" {
-		if _, err := s.validateAdminFieldValue(
-			adminField{key: "API_PATH", label: "订阅路径"},
-			strings.TrimLeft(hook, "/")); err == nil {
-			t.Fatalf("API_PATH %q not flagged as hook collision", hook)
-		}
-		if problem := s.adminPathProblem(hook); problem == "" {
-			t.Fatalf("ADMIN_PATH %q not flagged as hook collision", hook)
-		}
-	}
 	if hasChannelField {
 		s2 := bugfix3State(t, map[string]string{
 			"SEED_MODE": "0", "ADMIN_PATH": paths[len(paths)-1],

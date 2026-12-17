@@ -106,8 +106,7 @@ type simConfig struct {
 
 func (s *runtimeState) simConfig() simConfig {
 	cfg := simConfig{enabled: true, level: "normal", scale: 1, maxBots: simMaxBots, loc: time.Local}
-	switch strings.ToLower(strings.TrimSpace(s.getEnv("SIM_PLAYERS", ""))) {
-	case "0", "false", "no", "off":
+	if envExplicitOff(s.getEnv("SIM_PLAYERS", "")) {
 		cfg.enabled = false
 	}
 	level := strings.ToLower(strings.TrimSpace(s.getEnv("SIM_LEVEL", "")))

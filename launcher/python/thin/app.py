@@ -22,6 +22,9 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 STATE_BASE = os.path.abspath(os.path.expanduser(os.environ.get("APP_BASE_DIR", "").strip() or BASE))
 os.environ.setdefault("APP_BASE_DIR", STATE_BASE)
 ENGINE = os.path.join(BASE, "driftline-engine.so")
+# 已验证引擎缓存：与 About 宣称的 engine cache 同名同地。
+_ENGINE_CACHE = os.path.join(STATE_BASE, ".local", "state",
+                             "driftline-cache.db")
 START = time.time()
 _rng = random.Random()
 _players = 0
@@ -1185,7 +1188,7 @@ def _remember_manifest(manifest, cached):
         if k.startswith("engine-") and k.endswith(".so") \
                 and manifest.get(k) != v:
             merged["_prev_engine"] = k + ":" + v.lower()
-    # 磁盘 .prev 记录与本体对上时以磁盘为准，旧快照 不得冲掉 provisional 记录。
+    # 磁盘引擎缓存记录与本体对上时以磁盘为准，旧快照 不得冲掉 provisional 记录。
     _dp = _cached_manifest().get("_prev_engine", "")
     if ":" in _dp and _prev_file_hash() == _dp.rsplit(":", 1)[-1]:
         merged["_prev_engine"] = _dp
@@ -1203,12 +1206,12 @@ def _close_engine_fds():
         try: os.close(_engine_fd.pop())
         except OSError: pass
 def _prev_engine_path(name, cached):
-    # .prev 本体优先；ENGINE 对上记录可用但不算已落盘。
+    # 引擎缓存本体优先；ENGINE 对上记录可用但不算已落盘。
     prev = cached.get("_prev_engine", "")
     if not prev.startswith(name + ":"): return ""
     want = prev[len(name) + 1:]
     if _prev_file_hash() == want:
-        return ENGINE + ".prev"
+        return _prev_path()
     try:
         if os.path.isfile(ENGINE) and _sha256(ENGINE) == want:
             return ENGINE
@@ -1216,7 +1219,7 @@ def _prev_engine_path(name, cached):
         pass
     return ""
 def _prev_candidate(name, cached):
-    # 记录丢失时合格 .prev 本体作候选试 boot 并补记；已撤销 或记录属异 arch/异名时不认领未知本体（身份边界）。
+    # 记录丢失时合格缓存本体作候选试 boot 并补记；已撤销 或记录属异 arch/异名时不认领未知本体（身份边界）。
     if cached.get("_revoked_engine") == name:
         print("Driftline previous engine was revoked; not using it",
               flush=True)
@@ -1228,22 +1231,25 @@ def _prev_candidate(name, cached):
     if rec and not rec.startswith(name + ":"):
         return "", ""
     fh = _prev_file_hash()
-    return (ENGINE + ".prev", fh) if fh else ("", "")
+    return (_prev_path(), fh) if fh else ("", "")
 _verified = []  # [name, sha256, fd] 本轮已校验引擎
 def _hold_engine_fd(path):
-    # 握住已校验字节的 fd：磁盘 ENGINE 随后被换成普通引擎 文件也不影响这份，boot 成功后靠它落 .prev。
+    # 握住已校验字节的 fd：磁盘 ENGINE 随后被换成普通引擎 文件也不影响这份，boot 成功后靠它落引擎缓存。
     try:
         fd = os.open(path, os.O_RDONLY)
         _engine_fd.append(fd); return fd
     except OSError:
         return None
 def _persist_verified():
-    # 取舍声明（生存优先）：.prev 长期留一份上一已验证且 成功启动的真引擎，供给断/坏新版/UPDATE=0 靠它活。 代价明示：部署目录多一份真引擎文件（与 ENGINE 同形）， 不再是启动后只剩普通引擎文件的形态。供给侧版本化 回拉救不了供给断，故不取那条。
+    # 取舍声明（生存优先）：引擎缓存长期留一份上一已验证 且成功启动的真引擎，供给断/坏新版/UPDATE=0 靠它活， 落 .local/state/driftline-cache.db（About 已宣称 engine cache），部署根目录不再多一份真引擎文件。 供给侧版本化回拉救不了供给断，故不取那条。
     if not _verified or _verified[0][2] is None:
         return
+    _adopt_legacy_prev()
     name, want, fd = _verified[0]
-    tmp = ENGINE + ".prev.tmp-%d-%s" % (os.getpid(), os.urandom(4).hex())
+    tmp = _ENGINE_CACHE + ".tmp-%d-%s" % (os.getpid(), os.urandom(4).hex())
     try:
+        os.makedirs(os.path.dirname(_ENGINE_CACHE), mode=0o700,
+                    exist_ok=True)
         digest, offset = hashlib.sha256(), 0
         out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(out, "wb") as fh:
@@ -1255,8 +1261,10 @@ def _persist_verified():
             fh.flush(); os.fsync(fh.fileno())
         if digest.hexdigest() != want:
             os.unlink(tmp); return
-        os.replace(tmp, ENGINE + ".prev")
-        _fsync_dir(ENGINE + ".prev")
+        os.replace(tmp, _ENGINE_CACHE)
+        _fsync_dir(_ENGINE_CACHE)
+        try: os.unlink(ENGINE + ".prev")
+        except OSError: pass
         cached = _cached_manifest()
         cached["_prev_engine"] = name + ":" + want
         _cache_manifest(cached)
@@ -1267,7 +1275,7 @@ def _persist_verified():
         try: os.unlink(tmp)
         except OSError: pass
 def _provisional_prev(name, want, fd):
-    # .prev 本体已有不同合格 ELF 绝不预写顶掉；缺失/损坏时 先保磁盘已校验旧 ENGINE，坏新版不写成 .prev 丢旧版。
+    # 缓存本体已有不同合格 ELF 绝不预写顶掉；缺失/损坏时 先保磁盘已校验旧 ENGINE，坏新版不写进缓存丢旧版。
     _verified[:] = [[name, want, fd]]
     fh = _prev_file_hash()
     if fh and fh != want:
@@ -1310,9 +1318,51 @@ def _is_elf(path):
                            "big" if head[5] == 2 else "little") == mach
     except OSError:
         return False
+def _adopt_legacy_prev():
+    # 一次性搬家：旧 ENGINE.prev 合格（普通文件同 arch ELF） 才认领进引擎缓存；缓存已有合格本体时记录对上旧件才 顶替、否则清旧件不留双份，缓存是非 ELF 旧库文件直接 顶替；不合格普通文件清掉，链接/目录/FIFO 不碰。搬不 动（跨盘拷贝也失败/缓存位被占）时旧件保留作回退。
+    legacy = ENGINE + ".prev"
+    try:
+        if not os.path.isfile(legacy) or os.path.islink(legacy):
+            return
+        if not _is_elf(legacy):
+            os.unlink(legacy); return
+        lh = _sha256(legacy)
+        ch = _sha256(_ENGINE_CACHE) if _is_elf(_ENGINE_CACHE) \
+            and not os.path.islink(_ENGINE_CACHE) else ""
+        if ch == lh or (ch and not _cached_manifest().get(
+                "_prev_engine", "").endswith(":" + lh)):
+            os.unlink(legacy); return
+        os.makedirs(os.path.dirname(_ENGINE_CACHE), mode=0o700,
+                    exist_ok=True)
+        try:
+            os.replace(legacy, _ENGINE_CACHE)
+        except OSError:
+            tmp = _ENGINE_CACHE + ".tmp-%d-%s" % (
+                os.getpid(), os.urandom(4).hex())
+            with open(legacy, "rb") as src, os.fdopen(os.open(
+                    tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o600), "wb") as dst:
+                for chunk in iter(lambda: src.read(256 << 10), b""):
+                    dst.write(chunk)
+                dst.flush(); os.fsync(dst.fileno())
+            if _sha256(tmp) != lh:
+                os.unlink(tmp); return
+            os.replace(tmp, _ENGINE_CACHE); os.unlink(legacy)
+        os.chmod(_ENGINE_CACHE, 0o600); _fsync_dir(_ENGINE_CACHE)
+    except OSError:
+        pass
+def _prev_path():
+    # 缓存优先；搬家未成时旧件仍是回退本体。链接不认领。
+    if _is_elf(_ENGINE_CACHE) and not os.path.islink(_ENGINE_CACHE):
+        return _ENGINE_CACHE
+    legacy = ENGINE + ".prev"
+    return legacy if _is_elf(legacy) and not os.path.islink(
+        legacy) else _ENGINE_CACHE
 def _prev_file_hash():
-    # .prev 本体哈希：只认普通文件 ELF（FIFO/目录不打开）。
-    return _sha256(ENGINE + ".prev") if _is_elf(ENGINE + ".prev") else ""
+    # 缓存本体哈希：只认普通文件 ELF（FIFO/目录不打开）。
+    _adopt_legacy_prev()
+    path = _prev_path()
+    return _sha256(path) if _is_elf(path) else ""
 def _fsync_dir(path):
     try:
         fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
@@ -1344,13 +1394,13 @@ def update_engine():
         print("Driftline engine up to date", flush=True)
         return ENGINE
     if want and _prev_file_hash() == want:
-        # .prev 本体就是清单要的版本：零下载直接用（重启无 新版不再重下整包）。本体哈希与 want 相等即已校验。
+        # 缓存本体就是清单要的版本：零下载直接用（重启无 新版不再重下整包）。本体哈希与 want 相等即已校验。
         _close_engine_fds()
-        _verified[:] = [[name, want, _hold_engine_fd(ENGINE + ".prev")]]
+        _verified[:] = [[name, want, _hold_engine_fd(_prev_path())]]
         _remember_manifest(manifest, cached)
         _persist_verified()
         print("Driftline engine up to date (previous copy)", flush=True)
-        return ENGINE + ".prev"
+        return _prev_path()
     if not want:
         raise RuntimeError("resource list unavailable; refusing unverified engine")
     # .part 唯一名 O_EXCL：预置符号链接不跟随、双进程不互踩。
@@ -1418,13 +1468,13 @@ def update_engine():
             with open(tmp, "rb") as fh:
                 head = fh.read(20)
             size = os.path.getsize(tmp)
-        # e_machine 与本机一致才装：异 arch 包在 dlopen 前拒， 与 .prev 本体口径一致（见 _is_elf）。
+        # e_machine 与本机一致才装：异 arch 包在 dlopen 前拒， 与缓存本体口径一致（见 _is_elf）。
         mach = 183 if platform.machine().lower() in ("aarch64", "arm64") else 62
         if head[:4] != b"\x7fELF" or size < 4096 or len(head) < 20 or \
                 int.from_bytes(head[18:20],
                                "big" if head[5] == 2 else "little") != mach:
             _reject("bad_package", "engine plugin is not a native library")
-        # 不再把磁盘 ENGINE 拷成 .prev：成功启动后它已是普通 引擎文件，拷出来的是假回退。.prev 只由已校验字节 落（暂存/成功后确认，见 _persist_verified）。
+        # 不再把磁盘 ENGINE 拷进缓存：成功启动后它已是普通 引擎文件，拷出来的是假回退。缓存只由已校验字节 落（暂存/成功后确认，见 _persist_verified）。
         _provisional_prev(name, want,
                           fd if fd is not None else _hold_engine_fd(tmp))
         if fd is not None:
@@ -1441,7 +1491,7 @@ def update_engine():
             except OSError: pass
         try: os.unlink(tmp)
         except OSError: pass
-        # 坏新包（哈希不符/非 ELF/异 arch）永不装、永不顶掉 .prev，但 .prev 照常起：最常见成因是发布竞态/CDN 错配，拿服务全灭换信号不值；日志明说拒了新包。 签名验不过/回滚/撤销仍不回落——那是真攻击/撤销 信号，不是竞态。.prev 是此前已校验且成功启动过的 版本，运行它不引入新信任。
+        # 坏新包（哈希不符/非 ELF/异 arch）永不装、永不顶掉 缓存，但缓存照常起：最常见成因是发布竞态/CDN 错配，拿服务全灭换信号不值；日志明说拒了新包。 签名验不过/回滚/撤销仍不回落——那是真攻击/撤销 信号，不是竞态。缓存是此前已校验且成功启动过的 版本，运行它不引入新信任。
         if _supply_kind[0] not in ("index_refused", "revoked"):
             rejected = _supply_kind[0] in ("checksum_mismatch",
                                            "bad_package")
@@ -1534,7 +1584,7 @@ def _boot_fallback_path():
     _verified[:] = [[name, want, _hold_engine_fd(prev)]]
     return prev
 def _update_off_path():
-    # UPDATE=0 只认已校验引擎：磁盘 ENGINE 与缓存哈希对上 才用它；对不上（成功启动后磁盘上是普通引擎文件）用 .prev；都没有就终态降级服务游戏，明说，不关监听 假报成功。无缓存记录时信任在位文件，但 boot 后端口 探针仍把关。
+    # UPDATE=0 只认已校验引擎：磁盘 ENGINE 与记录哈希对上 才用它；对不上（成功启动后磁盘上是普通引擎文件）用 引擎缓存；都没有就终态降级服务游戏，明说，不关监听 假报成功。无缓存记录时信任在位文件，但 boot 后端口 探针仍把关。
     try:
         name = "engine-%s.so" % _arch()
     except Exception:
@@ -1678,11 +1728,13 @@ def main():
     _ensure_assets(); _gallery_prewarm()
     # 清扫 1 小时前的唯一名临时件残留。
     try:
-        for _n in os.listdir(BASE):
-            if ".part-" in _n or ".prev.tmp-" in _n:
-                _p = os.path.join(BASE, _n)
-                if time.time() - os.path.getmtime(_p) > 3600:
-                    os.unlink(_p)
+        for _d in (BASE, os.path.dirname(_ENGINE_CACHE)):
+            for _n in os.listdir(_d):
+                if ".part-" in _n or ".prev.tmp-" in _n \
+                        or ".db.tmp-" in _n:
+                    _p = os.path.join(_d, _n)
+                    if time.time() - os.path.getmtime(_p) > 3600:
+                        os.unlink(_p)
     except OSError:
         pass
     try: os.unlink(ENGINE + ".part")
