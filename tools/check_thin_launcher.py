@@ -111,7 +111,15 @@ SELF_REPORT = COMMON_SELF_REPORT
 # 字节上限各 +3072 至 py 90112、node 81920;行数上限
 # 不变,敏感词/长行/base64 白名单不放宽。再涨仍须
 # 重新归因。
-THIN_LINE_LIMIT = {"python": 1860, "node": 1860}
+# 复查二轮 batch7 归因: 四面 fallback bot 拆分(status 单
+# 快照 humans/ambient_bots+GAME_JS/spectate 展示)+tmp 清扫
+# 扩围(.prev.tmp-/driftline*.tmp-/gallery,逐件隔离)+资产
+# 陈旧刷新/About 拆分文案/首页 board,实测 py thin
+# 1835行/90694B、node thin 1880/82586B、py offline
+# 1156/55017B、node offline 1220/53978B。上限按实测+小
+# 余量调至 thin 1900行、offline 1250行、字节 92160/
+# 83968/56320/55296;敏感词/长行/base64 白名单不放宽。
+THIN_LINE_LIMIT = {"python": 1900, "node": 1900}
 
 # 行数伴随指标（防并行游戏化，2026-12-14 明镜复审 P0-4）：
 # 只限行数可被压成超长行绕过，故 thin/offline 另限字节数、
@@ -126,10 +134,10 @@ THIN_LINE_LIMIT = {"python": 1860, "node": 1860}
 # 每文件约 +200B），node thin 34816->35328、offline py
 # 26624->27136；防膨胀意图不变，再涨仍须重新归因。
 SIZE_LIMITS = {  # (字节上限, >200 字符行数上限, 最长行上限)
-    ("thin", "python"): (90112, 2, 1748),
-    ("thin", "node"): (81920, 2, 256),
-    ("offline", "python"): (53248, 2, 1748),
-    ("offline", "node"): (52224, 2, 256),
+    ("thin", "python"): (92160, 2, 1748),
+    ("thin", "node"): (83968, 2, 256),
+    ("offline", "python"): (56320, 2, 1748),
+    ("offline", "node"): (55296, 2, 256),
 }
 
 # base64 精确白名单（G1 索引验签引入，正当用途）：thin 只许两种
@@ -520,7 +528,7 @@ def main():
     for lang, fn in (("python", "app.py"), ("node", "index.js")):
         offline = read("launcher/%s/offline/%s" % (lang, fn))
         lines = offline.count("\n") + 1
-        check("%s offline under 1200 lines" % lang, lines < 1200,
+        check("%s offline under 1250 lines" % lang, lines < 1250,
               "%d lines" % lines)
         check_size("offline", lang, offline)
         offline_scan = strip_mem_limit_paths(offline)

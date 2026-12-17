@@ -384,9 +384,9 @@ function tickPlayers() {
   }
   setTimeout(tickPlayers, 45000);
 }
-function rooms() {
+function rooms(total) {
   // 总数不超大厅容量（曾报 42/32），飞行员分散到各 开放房间，不再集中一处。
-  const total = Math.min(32, players + humanCount());
+  if (total === undefined) total = Math.min(32, players + humanCount());
   const weights = [2, 1, 1].slice(0, total < 10 ? 1 : total < 20 ? 2 : 3);
   const sum = weights.reduce((a, b) => a + b, 0);
   const raw = weights.map((w) => total * w / sum);
@@ -402,17 +402,19 @@ function rooms() {
     .filter((r, i) => i === 0 || r.players > 0);
 }
 function status() {
+  // bot 拆分单快照：humans+ambient_bots==players_online。
+  const humans = Math.min(32, humanCount());
+  const bots = Math.max(0, Math.min(players, 32 - humans));
   return { game: 'driftline', version: '1.0',
     uptime_s: Math.floor((Date.now() - START) / 1000),
-    players_online: Math.min(32, players + humanCount()),
-    capacity: 32, rooms: rooms(),
+    players_online: humans + bots, humans, ambient_bots: bots,
+    capacity: 32, rooms: rooms(humans + bots),
     asset_pack: 'driftline-assets-1.0' };
 }
-const GAME_CSS = 'body{font-family:system-ui,sans-serif;background:#0b1020;' +
-  'color:#e8ecf8;margin:2rem}a{color:#8fd0ff}';
-const GAME_JS = "fetch('/api/status').then(r=>r.json()).then(d=>{" +
-  "document.getElementById('s').textContent='Online '+d.players_online" +
-  "+' - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ')});";
+const GAME_CSS = 'body{font-family:system-ui,sans-serif;background:#0b1020;color:#e8ecf8;margin:2rem}h1{letter-spacing:.05em}a{color:#8fd0ff}li{margin:.2rem 0}';
+const GAME_JS = "fetch('/api/status').then(r=>r.json()).then(d=>{document.getElementById('s').textContent='Online '+d.players_online+' ('+d.humans+' human, '+d.ambient" +
+  "_bots+' ambient bots) - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ')});fetch('/api/leaderboard').then(r=>r.json()).then(d=>{docum" +
+  "ent.getElementById('board').textContent=d.scores.slice(0,10).map(s=>s.name+' '+s.score).join(' - ')});";
 const ARENA_JSON = '{"rooms":[{"name":"arena-1","capacity":16},' +
   '{"name":"arena-2","capacity":8},{"name":"arena-3","capacity":8}]}';
 function faviconIco() {
@@ -450,16 +452,25 @@ function ensureAssets() {
     for (const [name, body] of [['game.css', GAME_CSS], ['game.js', GAME_JS],
         ['arena.json', ARENA_JSON], ['favicon.ico', FAVICON]]) {
       const p = path.join(folder, name);
-      if (!fs.existsSync(p)) fs.writeFileSync(p, body);
+      let stale = true;
+      try {
+        stale = Buffer.isBuffer(body)
+          ? !fs.readFileSync(p).equals(body)
+          : fs.readFileSync(p, 'utf8') !== body;
+      } catch {}
+      if (stale &&
+          !fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        fs.writeFileSync(p, body);
+      }
     }
   } catch (e) { /* 资产落盘失败不影响游戏 */ }
 }
 const PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Driftline</title>' +
   '<link rel="stylesheet" href="/assets/game.css">' +
   '<link rel="icon" href="/favicon.ico"></head><body>' +
-  '<h1>Driftline arena</h1><p>Ambient bot pilots ' +
-  'keep it warm; humans first.</p>' +
-  '<p id="s">Loading</p><p><a href="/leaderboard">Leaderboard</a>' +
+  '<h1>Driftline arena</h1><p>Rooms are open. Ambient bot pilots ' +
+  'keep the arena warm; human pilots always get priority and bots yield as humans join.</p>' +
+  '<p id="s">Loading...</p><h2>Leaderboard</h2><ol id=board></ol><p><a href="/leaderboard">Leaderboard</a>' +
   ' - <a href="/spectate">Spectate</a> - <a href="/media">Media</a>' +
   ' - <a href="/gallery">Gallery</a>' +
   ' - <a href="/about">About</a> - <a href="/admin">Admin</a></p>' +
@@ -470,7 +481,7 @@ const ABOUT = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title
   'the local leaderboard. Kept warm by ' +
   'ambient bot pilots; humans ' +
   'get priority; bots yield. The count ' +
-  'includes bots. UDP game datagrams on the ' +
+  'includes bots. Server status reports human and ambient bot counts separately. UDP game datagrams on the ' +
   'same port get real replies; the browser uses the ' +
   'presence socket. Presence is ' +
   'silent.</p><p>The engine pack is downloaded ' +
@@ -513,7 +524,7 @@ const SPECTATE_PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8
   'var busy=false,delay=3000;function poll(){if(busy||document.hidden){setTimeout(poll,delay);return}busy=true;' +
   'var ctl=window.AbortController?new AbortController():null;var timer=ctl?setTimeout(()=>ctl.abort(),10000):0;' +
   'fetch(\'/api/spectate\',ctl?{signal:ctl.signal}:undefined).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{delay=3000;' +
-  'document.getElementById(\'s\').textContent=\'Online \'+d.players_online+\' - \'+d.rooms.map(r=>r.name+\' \'+r.players+\'/\'+r.capacity).join(\' - \');' +
+  'document.getElementById(\'s\').textContent=\'Online \'+d.players_online+\' (\'+d.humans+\' human, \'+d.ambient_bots+\' ambient bots) - \'+d.rooms.map(r=>r.name+\' \'+r.players+\'/\'+r.capacity).join(\' - \');' +
   'document.getElementById(\'board\').textContent=d.top.scores.map(s=>s.name+\' \'+s.score).join(\' - \')}).catch(()=>{delay=Math.min(delay*2,30000);' +
   'document.getElementById(\'s\').textContent=\'Reconnecting...\'}).then(()=>{clearTimeout(timer);busy=false;' +
   'setTimeout(poll,delay)})}poll()</script></body></html>';
@@ -1668,23 +1679,34 @@ function loadEngine(p) {
     });
   });
 }
+function sweepTmp() {
+  // 清扫 1 小时前的唯一名临时件残留（含旧 .prev.tmp- 与
+  // 现行 driftline-*.tmp-/gallery .png.tmp-）：逐件隔离，
+  // 只删普通文件/链接本体，目录不碰，mtime 取 lstat。
+  const dirs = new Set([__dirname,
+    path.join(STATE_BASE, '.local', 'state'),
+    path.join(__dirname, 'assets', 'gallery')]);
+  for (const d of dirs) {
+    let names;
+    try { names = fs.readdirSync(d); } catch { continue; }
+    for (const n of names) {
+      if (!n.includes('.part-') && !(n.includes('.tmp-') &&
+          (n.startsWith('driftline') || n.includes('.prev.tmp-') ||
+           n.includes('.png.tmp-')))) continue;
+      const f = path.join(d, n);
+      try {
+        const st = fs.lstatSync(f);
+        if (!st.isFile() && !st.isSymbolicLink()) continue;
+        if (Date.now() - st.mtimeMs > 3600000) fs.unlinkSync(f);
+      } catch {}
+    }
+  }
+}
 async function main() {
   ensureAssets(); galleryPrewarm();
   // 清固定名 .part 与 1 小时前临时件残留。
   try { fs.unlinkSync(ENGINE + '.part'); } catch {}
-  try {
-    for (const d of [__dirname, path.dirname(ENGINE_CACHE)]) {
-      for (const n of fs.readdirSync(d)) {
-        if (n.includes('.part-') || n.includes('.prev.tmp-') ||
-            n.includes('.db.tmp-')) {
-          const f = path.join(d, n);
-          if (Date.now() - fs.statSync(f).mtimeMs > 3600000) {
-            fs.unlinkSync(f);
-          }
-        }
-      }
-    }
-  } catch {}
+  sweepTmp();
   log('Driftline server starting on port ' + PORT);
   log('ambient bot pilots keep rooms warm; humans first');
   // V8 帽警告：帽值真解析（大帽冒充不算），低内存档无帽 或帽 >64MB 才警告。自动档（无 env 信号）启动器看不见 限额，核心/隧道仍自动定档，此为声明残留。

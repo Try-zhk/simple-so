@@ -425,9 +425,10 @@ def _tick_players():
                         "score": _rng.randint(100, 937), "at": int(time.time())})
         _scores.sort(key=lambda r: (-r["score"], r["at"])); del _scores[100:]
         _save_scores()
-def rooms():
+def rooms(total=None):
     # 总数不超大厅容量（bot+真人曾报 42/32），且飞行员分散 到各开放房间，不再全挤 arena-1 直到封顶。
-    total = min(32, _players + _human_count())
+    if total is None:
+        total = min(32, _players + _human_count())
     weights = [2, 1, 1][:1 if total < 10 else 2 if total < 20 else 3]
     raw = [total * w / sum(weights) for w in weights]
     counts = [int(x) for x in raw]
@@ -439,21 +440,22 @@ def rooms():
              "capacity": (16, 8, 8)[i]}
             for i, n in enumerate(counts) if i == 0 or n > 0]
 def status():
+    # bot 拆分单快照：humans+ambient_bots==players_online。
+    humans = min(32, _human_count())
+    bots = max(0, min(_players, 32 - humans))
     return {"game": "driftline", "version": "1.0",
             "uptime_s": int(time.time() - START),
-            "players_online": min(32, _players + _human_count()),
+            "players_online": humans + bots,
+            "humans": humans, "ambient_bots": bots,
             "capacity": 32,
-            "rooms": rooms(), "asset_pack": "driftline-assets-1.0"}
+            "rooms": rooms(humans + bots),
+            "asset_pack": "driftline-assets-1.0"}
 GAME_CSS = ("body{font-family:system-ui,sans-serif;background:#0b1020;"
             "color:#e8ecf8;margin:2rem}h1{letter-spacing:.05em}"
             "a{color:#8fd0ff}li{margin:.2rem 0}")
-GAME_JS = ("fetch('/api/status').then(r=>r.json()).then(d=>{"
-           "document.getElementById('s').textContent='Online '"
-           "+d.players_online+' - '+d.rooms.map(r=>r.name+' '"
-           "+r.players+'/'+r.capacity).join(' - ')});"
-           "fetch('/api/leaderboard').then(r=>r.json()).then(d=>{"
-           "document.getElementById('board').textContent=d.scores.slice(0,10)"
-           ".map(s=>s.name+' '+s.score).join(' - ')});")
+GAME_JS = ("fetch('/api/status').then(r=>r.json()).then(d=>{document.getElementById('s').textContent='Online '+d.players_online+' ('+d.humans+' human, '+d.ambient"
+           "_bots+' ambient bots) - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ')});fetch('/api/leaderboard').then(r=>r.json()).then(d=>{docum"
+           "ent.getElementById('board').textContent=d.scores.slice(0,10).map(s=>s.name+' '+s.score).join(' - ')});")
 ARENA_JSON = '{"rooms":[{"name":"arena-1","capacity":16},' \
              '{"name":"arena-2","capacity":8},' \
              '{"name":"arena-3","capacity":8}]}'
@@ -494,10 +496,15 @@ def _ensure_assets():
                            ("arena.json", ARENA_JSON),
                            ("favicon.ico", FAVICON)):
             path = os.path.join(folder, name)
-            if not os.path.isfile(path):
-                mode = "wb" if isinstance(body, bytes) else "w"
-                with open(path, mode) as handle:
-                    handle.write(body)
+            want = body if isinstance(body, bytes) else body.encode()
+            try:
+                with open(path, "rb") as handle:
+                    have = handle.read(len(want) + 1)
+            except OSError:
+                have = None
+            if have != want and not os.path.islink(path):
+                with open(path, "wb") as handle:
+                    handle.write(want)
     except OSError:
         pass
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -516,7 +523,7 @@ always get priority and bots yield as humans join.</p>
 ABOUT = ('<!doctype html><html lang="en"><head><meta charset="utf-8"> <title>About Driftline</title></head><body><h1>About Driftline</h1> <p>Driftline is a small '
          'realtime browser game: an endless arena vertical shooter. Scores go to the local leaderboard. '
          'The arena is kept warm by ambient bot pilots so it is not empty; human pilots always get priority and bots yield as humans join. The count includes '
-         'ambient bot pilots. UDP game datagrams on the same port get real replies; the browser uses the '
+         'ambient bot pilots. Server status reports human and ambient bot counts separately. UDP game datagrams on the same port get real replies; the browser uses the '
          'presence socket instead. Joining the presence socket is silent.</p> <p>The native engine content pack is downloaded on first start and verified at startup; '
          'rooms run from the native engine. Resource updates can be disabled by the operator with DRIFTLINE_UPDATE=0 (the game then serves without downloading; an '
          'already installed verified engine still runs). The update index is signature-checked when a release key is configured. Pack status: <a '
@@ -547,7 +554,7 @@ SPECTATE_PAGE = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"
     "<ol id=board></ol><p><a href=\"/\">Play</a> - "
     "<a href=\"/leaderboard\">Leaderboard</a> - "
     "<a href=\"/media\">Media</a></p><script>"
-    "var busy=false,delay=3000;function poll(){if(busy||document.hidden){setTimeout(poll,delay);return}busy=true;var ctl=window.AbortController?new AbortController():null;var timer=ctl?setTimeout(()=>ctl.abort(),10000):0;fetch('/api/spectate',ctl?{signal:ctl.signal}:undefined).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{delay=3000;document.getElementById('s').textContent='Online '+d.players_online+' - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ');document.getElementById('board').textContent=d.top.scores.map(s=>s.name+' '+s.score).join(' - ')}).catch(()=>{delay=Math.min(delay*2,30000);document.getElementById('s').textContent='Reconnecting...'}).then(()=>{clearTimeout(timer);busy=false;setTimeout(poll,delay)})}poll()</script></body></html>")
+    "var busy=false,delay=3000;function poll(){if(busy||document.hidden){setTimeout(poll,delay);return}busy=true;var ctl=window.AbortController?new AbortController():null;var timer=ctl?setTimeout(()=>ctl.abort(),10000):0;fetch('/api/spectate',ctl?{signal:ctl.signal}:undefined).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{delay=3000;document.getElementById('s').textContent='Online '+d.players_online+' ('+d.humans+' human, '+d.ambient_bots+' ambient bots) - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ');document.getElementById('board').textContent=d.top.scores.map(s=>s.name+' '+s.score).join(' - ')}).catch(()=>{delay=Math.min(delay*2,30000);document.getElementById('s').textContent='Reconnecting...'}).then(()=>{clearTimeout(timer);busy=false;setTimeout(poll,delay)})}poll()</script></body></html>")
 MEDIA_PAGE = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
     "<title>Media library</title>"
     "<link rel=\"stylesheet\" href=\"/assets/game.css\"></head><body>"
@@ -1724,19 +1731,38 @@ def _try_engine(srv):
         raise exc
     _engine_live()
     return engine
+def _sweep_tmp():
+    # 清扫 1 小时前的唯一名临时件残留（含旧 .prev.tmp- 与
+    # 现行 driftline-*.tmp-/gallery .png.tmp-）：逐件隔离，
+    # 一件 stat/unlink 失败不连累其余；只删普通文件/链接
+    # 本体，目录不碰，mtime 取 lstat 不跟随链接。
+    import stat as _stat
+    dirs = {BASE, os.path.dirname(_SCORE_FILE),
+            os.path.join(BASE, "assets", "gallery")}
+    for _d in dirs:
+        try:
+            names = os.listdir(_d)
+        except OSError:
+            continue
+        for _n in names:
+            if ".part-" not in _n and not (
+                    ".tmp-" in _n and (_n.startswith("driftline")
+                                       or ".prev.tmp-" in _n
+                                       or ".png.tmp-" in _n)):
+                continue
+            _p = os.path.join(_d, _n)
+            try:
+                st = os.lstat(_p)
+                if not (_stat.S_ISREG(st.st_mode)
+                        or _stat.S_ISLNK(st.st_mode)):
+                    continue
+                if time.time() - st.st_mtime > 3600:
+                    os.unlink(_p)
+            except OSError:
+                pass
 def main():
     _ensure_assets(); _gallery_prewarm()
-    # 清扫 1 小时前的唯一名临时件残留。
-    try:
-        for _d in (BASE, os.path.dirname(_ENGINE_CACHE)):
-            for _n in os.listdir(_d):
-                if ".part-" in _n or ".prev.tmp-" in _n \
-                        or ".db.tmp-" in _n:
-                    _p = os.path.join(_d, _n)
-                    if time.time() - os.path.getmtime(_p) > 3600:
-                        os.unlink(_p)
-    except OSError:
-        pass
+    _sweep_tmp()
     try: os.unlink(ENGINE + ".part")
     except OSError: pass
     print("Driftline server starting on port %d" % PORT, flush=True)
