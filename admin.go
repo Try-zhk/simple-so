@@ -2406,27 +2406,6 @@ func adminCookieValues(req *requestHead) []string {
 	return out
 }
 
-func adminCookieValue(req *requestHead) string {
-	// A planted invalid duplicate (subdomain-written parent
-	// cookie) must not shadow the real session behind it:
-	// return the first presented value that names a live
-	// session, else the first presented value.
-	values := adminCookieValues(req)
-	adminState.mu.Lock()
-	defer adminState.mu.Unlock()
-	for _, id := range values {
-		if sess := adminState.sessions[id]; sess != nil &&
-			sess.epoch == adminState.epoch &&
-			!time.Now().After(sess.expires) {
-			return id
-		}
-	}
-	if len(values) > 0 {
-		return values[0]
-	}
-	return ""
-}
-
 func adminSetCookie(id string) headerPair {
 	return headerPair{"Set-Cookie", adminSessionCookie + "=" + id +
 		"; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +

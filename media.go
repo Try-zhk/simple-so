@@ -1029,13 +1029,24 @@ func (s *runtimeState) mediaEntryVerify(sig string, exp int64) bool {
 // 30-day link forever, so the credential renewed itself and could
 // never be revoked.
 func (s *runtimeState) mediaAuthKind(req *requestHead) int {
-	if adminState.session(adminCookieValue(req), "secret") != nil {
-		return 2
+	// Duplicate cookies are tried one by one, both kinds:
+	// a planted invalid (or ordinary-door) admin duplicate
+	// must not shadow the secret session behind it, and a
+	// stale entry cookie must not shadow a fresh one.
+	// Duplicate Cookie headers arrive merged with ", " by
+	// the head parser, so split on both separators (the
+	// admin id is hex and the entry value is
+	// base64url "." digits; neither can carry a comma).
+	for _, id := range adminCookieValues(req) {
+		if adminState.session(id, "secret") != nil {
+			return 2
+		}
 	}
-	for _, pair := range strings.Split(req.headers["cookie"], ";") {
+	for _, pair := range strings.FieldsFunc(req.headers["cookie"],
+		func(r rune) bool { return r == ';' || r == ',' }) {
 		k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
-		if ok && k == "driftline_media" {
-			parts := strings.Split(v, ".")
+		if ok && strings.TrimSpace(k) == "driftline_media" {
+			parts := strings.Split(strings.TrimSpace(v), ".")
 			if len(parts) == 2 {
 				exp, _ := strconv.ParseInt(parts[1], 10, 64)
 				if s.mediaEntryVerify(parts[0], exp) {

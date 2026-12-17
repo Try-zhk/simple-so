@@ -143,10 +143,11 @@ type connectorSupervisor struct {
 	prevReason        string
 	fallbackDone      bool
 	protoFallbackDone bool
-	// pendingStep is the ladder step whose signal the
-	// adapter is executing right now; actionFailed rolls
-	// exactly that step back. Cleared on the next reconcile
-	// (a landed signal needs no rollback).
+	// pendingStep is the signal action the adapter is
+	// executing right now; actionFailed rolls exactly that
+	// action back (attempt only for the actions that
+	// incremented it). Cleared on the next reconcile (a
+	// landed signal needs no rollback).
 	pendingStep connectorAction
 	probeDone   bool
 	// pendingRestartAfterProbe: the restart the probe gates.
@@ -364,6 +365,7 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 			return connectorActionNone
 		}
 		sup.attempt++
+		sup.pendingStep = connectorActionOn
 		sup.nextTry = now.Add(sup.backoff())
 		sup.trialSince = now
 		return connectorActionOn
@@ -470,6 +472,7 @@ func (sup *connectorSupervisor) startFallbackTrial(now time.Time) connectorActio
 
 func (sup *connectorSupervisor) scheduleRestart(now time.Time, floor time.Duration) connectorAction {
 	sup.attempt++
+	sup.pendingStep = connectorActionRestart
 	wait := sup.backoff()
 	if wait < floor {
 		wait = floor
@@ -510,7 +513,13 @@ func (sup *connectorSupervisor) recordProbe(now time.Time, result int) connector
 
 // actionFailed rolls the ladder back when the adapter's
 // signal write never landed: retry in a minute, do not
-// consume the backoff rung or the trial.
+// consume the backoff rung or the trial. Only the action
+// actually in flight is rolled back: the fallback steps
+// never incremented attempt, so their failure must not
+// hand back a rung an earlier restart earned, and the
+// panel shape (Mode/Proto) returns to the trial that is
+// still in effect instead of advertising the step whose
+// signal never landed.
 func (sup *connectorSupervisor) actionFailed(now time.Time) {
 	// A ladder step whose signal never landed is not
 	// consumed: roll its latch back so the retry re-issues
@@ -520,21 +529,32 @@ func (sup *connectorSupervisor) actionFailed(now time.Time) {
 	switch sup.pendingStep {
 	case connectorActionProtoFallbackRestart:
 		sup.protoFallbackDone = false
-		sup.status.ProtoFellBack = false
 		sup.status.Trial = 1
 	case connectorActionFallbackRestart:
 		sup.fallbackDone = false
-		sup.status.FellBack = false
 		sup.status.Trial = 1
 		if sup.protoFallbackDone {
 			sup.status.Trial = 2
-			sup.status.ProtoFellBack = true
 		}
+	case connectorActionOn, connectorActionRestart:
+		if sup.attempt > 0 {
+			sup.attempt--
+		}
+	default:
+		// No signal in flight: nothing to roll back, and
+		// the retry clock must not move either.
+		return
+	}
+	if sup.pendingStep == connectorActionProtoFallbackRestart ||
+		sup.pendingStep == connectorActionFallbackRestart {
+		sup.status.Mode, sup.status.Proto = trialShape(
+			sup.lastDesired, sup.fallbackDone,
+			sup.protoFallbackDone)
+		sup.status.FellBack = sup.fallbackDone
+		sup.status.ProtoFellBack = sup.protoFallbackDone &&
+			!sup.fallbackDone
 	}
 	sup.pendingStep = connectorActionNone
-	if sup.attempt > 0 {
-		sup.attempt--
-	}
 	sup.nextTry = now.Add(time.Minute)
 	sup.trialSince = now.Add(-connectorRegisterTimeout)
 }

@@ -1346,15 +1346,27 @@ def _adopt_legacy_prev():
         except OSError:
             tmp = _ENGINE_CACHE + ".tmp-%d-%s" % (
                 os.getpid(), os.urandom(4).hex())
-            with open(legacy, "rb") as src, os.fdopen(os.open(
-                    tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                    0o600), "wb") as dst:
-                for chunk in iter(lambda: src.read(256 << 10), b""):
-                    dst.write(chunk)
-                dst.flush(); os.fsync(dst.fileno())
-            if _sha256(tmp) != lh:
-                os.unlink(tmp); return
-            os.replace(tmp, _ENGINE_CACHE); os.unlink(legacy)
+            created = False
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT
+                             | os.O_EXCL, 0o600)
+                created = True
+                with open(legacy, "rb") as src, os.fdopen(
+                        fd, "wb") as dst:
+                    for chunk in iter(
+                            lambda: src.read(256 << 10), b""):
+                        dst.write(chunk)
+                    dst.flush(); os.fsync(dst.fileno())
+                if _sha256(tmp) != lh:
+                    return
+                os.replace(tmp, _ENGINE_CACHE)
+                os.unlink(legacy)
+            finally:
+                # 搬家被堵（缓存位被占/拷贝或顶替失败）不留
+                # tmp 残件等清扫；只删自己建的那份。
+                if created:
+                    try: os.unlink(tmp)
+                    except OSError: pass
         os.chmod(_ENGINE_CACHE, 0o600); _fsync_dir(_ENGINE_CACHE)
     except OSError:
         pass
@@ -1366,10 +1378,13 @@ def _prev_path():
     return legacy if _is_elf(legacy) and not os.path.islink(
         legacy) else _ENGINE_CACHE
 def _prev_file_hash():
-    # 缓存本体哈希：只认普通文件 ELF（FIFO/目录不打开）。
+    # 缓存本体哈希：只认普通文件 ELF（FIFO/目录不打开）；
+    # 无 legacy 时缓存位是链接也不认领（_prev_path 回退
+    # 默认缓存路径，_is_elf 跟随链接会把目标当本体）。
     _adopt_legacy_prev()
     path = _prev_path()
-    return _sha256(path) if _is_elf(path) else ""
+    return _sha256(path) if _is_elf(path) and not os.path.islink(
+        path) else ""
 def _fsync_dir(path):
     try:
         fd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)

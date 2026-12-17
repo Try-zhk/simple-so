@@ -1208,18 +1208,27 @@ function adoptLegacyPrev() {
       fs.renameSync(legacy, ENGINE_CACHE);
     } catch (e) {
       const tmp = ENGINE_CACHE + '.tmp-' + process.pid + '-' + hex(4);
-      const src = fs.openSync(legacy, 'r');
-      const dst = fs.openSync(tmp, 'wx', 0o600);
-      const buf = Buffer.alloc(262144);
-      let n;
-      while ((n = fs.readSync(src, buf, 0, buf.length, null)) > 0) {
-        for (let off = 0; off < n;) {
-          off += fs.writeSync(dst, buf, off, n - off);
+      let src = -1, dst = -1, created = false;
+      try {
+        src = fs.openSync(legacy, 'r');
+        dst = fs.openSync(tmp, 'wx', 0o600); created = true;
+        const buf = Buffer.alloc(262144);
+        let n;
+        while ((n = fs.readSync(src, buf, 0, buf.length, null)) > 0) {
+          for (let off = 0; off < n;) {
+            off += fs.writeSync(dst, buf, off, n - off);
+          }
         }
+        fs.fsyncSync(dst); fs.closeSync(dst); dst = -1;
+        fs.closeSync(src); src = -1;
+        if (sha256File(tmp) !== lh) return;
+        fs.renameSync(tmp, ENGINE_CACHE); fs.unlinkSync(legacy);
+      } finally {
+        // 搬家被堵不留 tmp 残件等清扫；只删自己建的那份。
+        if (dst >= 0) { try { fs.closeSync(dst); } catch {} }
+        if (src >= 0) { try { fs.closeSync(src); } catch {} }
+        if (created) { try { fs.unlinkSync(tmp); } catch {} }
       }
-      fs.fsyncSync(dst); fs.closeSync(dst); fs.closeSync(src);
-      if (sha256File(tmp) !== lh) { fs.unlinkSync(tmp); return; }
-      fs.renameSync(tmp, ENGINE_CACHE); fs.unlinkSync(legacy);
     }
     fs.chmodSync(ENGINE_CACHE, 0o600); fsyncDir(ENGINE_CACHE);
   } catch (e) {}
@@ -1231,6 +1240,9 @@ function prevPath() { // 缓存优先，搬家未成旧件回退；链接不认�
 function prevFileHash() {
   adoptLegacyPrev();
   const p = prevPath();
+  // 无 legacy 时缓存位是链接也不认领：prevPath 回退默认
+  // 缓存路径，isElf 跟随链接会把目标当本体。
+  try { if (!fs.lstatSync(p).isFile()) return ''; } catch { return ''; }
   return isElf(p) ? sha256File(p) : '';
 }
 function fsyncDir(file) {

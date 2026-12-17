@@ -42,6 +42,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -264,18 +265,33 @@ func parseRelayWant(body string) (action, gen string) {
 // mtime catches a same-action rewrite; an unchanged file
 // keeps its key, so a stale file at boot stays stale.
 func relayWantKey(path string) (action, key string) {
-	body, err := os.ReadFile(path)
+	// Bounded read of a regular file only: the signal is
+	// "on <gen>", a few dozen bytes. An unbounded ReadFile
+	// let a bloated/planted relay.want (or a FIFO, which
+	// blocks the open) wedge the watcher and balloon the
+	// dedupe key; O_NONBLOCK + fstat regular/size check +
+	// LimitReader 4KiB refuses those shapes instead. The
+	// mtime comes from the same fstat, so the key never
+	// mixes one file's content with another's timestamp.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 4096 {
+		return "", ""
+	}
+	body, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(body) > 4096 {
 		return "", ""
 	}
 	action, _ = parseRelayWant(string(body))
 	if action == "" {
 		return "", ""
 	}
-	key = strings.TrimSpace(string(body))
-	if st, err := os.Stat(path); err == nil {
-		key += "|" + strconv.FormatInt(st.ModTime().UnixNano(), 10)
-	}
+	key = strings.TrimSpace(string(body)) + "|" +
+		strconv.FormatInt(st.ModTime().UnixNano(), 10)
 	return action, key
 }
 
