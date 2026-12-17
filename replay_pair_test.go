@@ -4,11 +4,12 @@ package main
 // credential pair without RELAY_CONSOLE never reached the
 // environ, so the connector ran quick while adopt published
 // the fixed hostname dead. Three legs: boot replay fills the
-// missing half (never overwriting a complete panel pair),
-// adminSave rejects quick+pair instead of auto-clearing the
-// credential, and an as-is save of the stock pair takes
-// ownership + publishes + restarts. Plus TUNNEL_ENABLE=enabled
-// reading as on everywhere envTruthy decides.
+// missing half (never overwriting a complete panel pair;
+// stock TUNNEL_MODE values are retired and inert), an as-is
+// save of the stock pair takes ownership + publishes +
+// restarts, and a stock quick+pair save is not rejected.
+// Plus TUNNEL_ENABLE=enabled reading as on everywhere
+// envTruthy decides.
 
 import (
 	"net/url"
@@ -46,8 +47,9 @@ func replayPairClearEnv(t *testing.T) {
 }
 
 // Boot replay fill matrix: environ completeness x settings
-// completeness x mode/enable gates. The environ after replay
-// is what cf_start reads, so that is what is pinned.
+// completeness x enable gate (stock TUNNEL_MODE inert). The
+// environ after replay is what cf_start reads, so that is
+// what is pinned.
 func TestReplayPairFillMatrix(t *testing.T) {
 	const (
 		stockSecret = "stock-settings-token"
@@ -137,25 +139,31 @@ func TestReplayPairFillMatrix(t *testing.T) {
 			},
 		},
 		{
-			name: "quick mode does not fill",
+			// TUNNEL_MODE is retired (never replayed, never
+			// read): a stock quick value cannot block the
+			// pair fill; a complete pair decides fixed.
+			name: "stock quick mode is inert, pair fills",
 			saved: map[string]string{
 				"TUNNEL_MODE":   "quick",
 				"TUNNEL_SECRET": stockSecret, "PUBLIC_HOST": stockHost,
 			},
 			want: map[string]string{
-				"TUNNEL_SECRET": "", "PUBLIC_HOST": "",
-				"TUNNEL_MODE": "quick",
+				"TUNNEL_SECRET": stockSecret, "PUBLIC_HOST": stockHost,
+				"TUNNEL_MODE": "",
 			},
 		},
 		{
-			name: "off mode parks the pair unfilled",
+			// Stock mode=off is not an explicit off either:
+			// only the switch (TUNNEL_ENABLE=0 / offline)
+			// parks the pair.
+			name: "stock off mode is inert, pair fills",
 			saved: map[string]string{
 				"TUNNEL_MODE":   "off",
 				"TUNNEL_SECRET": stockSecret, "PUBLIC_HOST": stockHost,
 			},
 			want: map[string]string{
-				"TUNNEL_SECRET": "", "PUBLIC_HOST": "",
-				"TUNNEL_MODE": "off",
+				"TUNNEL_SECRET": stockSecret, "PUBLIC_HOST": stockHost,
+				"TUNNEL_MODE": "",
 			},
 		},
 		{
@@ -167,14 +175,14 @@ func TestReplayPairFillMatrix(t *testing.T) {
 			want: map[string]string{"TUNNEL_SECRET": "", "PUBLIC_HOST": ""},
 		},
 		{
-			name: "fixed mode fills both",
+			name: "stock fixed mode is inert, pair fills both",
 			saved: map[string]string{
 				"TUNNEL_MODE":   "fixed",
 				"TUNNEL_SECRET": stockSecret, "PUBLIC_HOST": stockHost,
 			},
 			want: map[string]string{
 				"TUNNEL_SECRET": stockSecret, "PUBLIC_HOST": stockHost,
-				"TUNNEL_MODE": "fixed",
+				"TUNNEL_MODE": "",
 			},
 		},
 		{
