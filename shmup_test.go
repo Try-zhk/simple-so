@@ -34,8 +34,10 @@ var shmupMarkers = []string{
 	"fetch('/api/status')",
 	"fetch('/api/assets')",
 	"fetch('/api/leaderboard')",
-	"room arena-1",
+	"ambient bots, rooms ",
+	"Ambient bot pilots may",
 	"players_online",
+	"ambient_bots",
 	"pimenta by izag8216",
 	"MIT License",
 	"Copyright (c) 2026 izag8216",
@@ -43,6 +45,7 @@ var shmupMarkers = []string{
 }
 
 var shmupBanned = []string{
+	"room arena-1", // room list comes from /api/status, never hardcoded
 	"collect rings",
 	"storm cell",
 	"Storm cell",

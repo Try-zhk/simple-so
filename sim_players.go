@@ -76,7 +76,7 @@ type simBot struct {
 	room   int // 0-based arena index
 	joined time.Time
 	leave  time.Time
-	seed   uint64 // trajectory seed (position is lazy, see simBotPos)
+	seed   uint64 // score seed (departure score roll, see simMaybeScore)
 }
 
 type simState struct {
@@ -240,7 +240,16 @@ func (s *runtimeState) snapshot(now time.Time) simSnapshot {
 
 	players := humans + bots
 	if players > driftlineCapacity {
+		// Keep the published split in balance: players_online
+		// must equal humans + ambient_bots on every surface,
+		// so bots past the room cap are not reported (they
+		// yield on the next step anyway; the room counts
+		// below already cap the same way).
 		players = driftlineCapacity
+		bots = players - humans
+		if bots < 0 {
+			bots = 0
+		}
 	}
 	// Room capacities partition the lobby capacity (16+8+8=32),
 	// so the room list and the lobby total can never disagree.
@@ -658,24 +667,4 @@ func (s *runtimeState) simMaybeScore(st *driftlineState, cfg simConfig, b simBot
 		}
 		st.mu.Unlock()
 	}
-}
-
-// simBotPos evaluates a bot's lazy trajectory: waypoint patrol
-// with smooth turns and occasional pauses, from (seed, t) only.
-func simBotPos(seed uint64, t time.Time) (x, y, heading, speed float64) {
-	r := rand.New(rand.NewSource(int64(seed)))
-	phase := r.Float64() * math.Pi * 2
-	radius := 20 + r.Float64()*35
-	period := 40 + r.Float64()*50 // seconds per lap
-	sec := float64(t.UnixMilli()) / 1000
-	ang := phase + sec*2*math.Pi/period
-	// Pause windows: speed dips near fixed phase points.
-	speed = 6 + 3*math.Sin(sec/7+phase)
-	if math.Sin(sec/23+phase) > 0.92 {
-		speed = 0
-	}
-	x = 50 + radius*math.Cos(ang)
-	y = 50 + radius*0.7*math.Sin(ang)
-	heading = math.Mod(ang*180/math.Pi+90, 360)
-	return x, y, heading, speed
 }

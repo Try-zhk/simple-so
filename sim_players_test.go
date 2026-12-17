@@ -112,12 +112,3 @@ func TestSimYieldsToHumans(t *testing.T) {
 		t.Fatalf("bots did not yield: before=%d after=%d", botsBefore, snap.bots)
 	}
 }
-
-func TestSimBotPosMoves(t *testing.T) {
-	t0 := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
-	x1, y1, _, _ := simBotPos(42, t0)
-	x2, y2, _, _ := simBotPos(42, t0.Add(10*time.Second))
-	if x1 == x2 && y1 == y2 {
-		t.Fatal("bot position frozen")
-	}
-}

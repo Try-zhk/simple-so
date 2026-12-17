@@ -432,6 +432,8 @@ def status_obj():
         "version": VERSION,
         "uptime_s": int(time.time() - STARTED),
         "players_online": players,
+        "humans": players,
+        "ambient_bots": 0,
         "capacity": CAPACITY,
         "rooms": rooms_list(players),
         "asset_pack": ASSET_PACK,
@@ -489,7 +491,7 @@ SPECTATE_PAGE = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"
     "<a href=\"/media\">Media</a> - <a href=\"/gallery\">Gallery</a> - "
     "<a href=\"/about\">About</a></p><script>"
     "var busy=false,delay=3000;function poll(){if(busy||document.hidden){setTimeout(poll,delay);return}busy=true;var ctl=window.AbortController?new AbortController():null;var timer=ctl?setTimeout(()=>ctl.abort(),10000):0;fetch('/api/spectate',ctl?{signal:ctl.signal}:undefined).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{delay=3000;document.getElementById('"
-    "s').textContent='Online '+d.players_online+' - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ');document.getElementById('board').textContent=d.top.scores.map(s=>s.name+' '+s.score).join(' - ')}).catch(()"
+    "s').textContent='Online '+d.players_online+' ('+d.humans+' human, '+d.ambient_bots+' ambient bots) - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ');document.getElementById('board').textContent=d.top.scores.map(s=>s.name+' '+s.score).join(' - ')}).catch(()"
     "=>{delay=Math.min(delay*2,30000);document.getElementById('s').textContent='Reconnecting...'}).then(()=>{clearTimeout(timer);busy=false;setTimeout(poll,delay)})}poll()"
     "</script></body></html>")
 
@@ -2476,7 +2478,9 @@ margin-top:3px}@media(max-width:520px){.upgrade-panel{padding:13px}.upgrade-choi
 <p>Endless arena sci-fi shooter. Survive escalating drone waves, install combat upgrades, and destroy a capital ship every fifth wave.</p>
 <p class="muted small">Move with arrows, WASD, mouse or touch drag. Guns fire on their own; B or Space drops a bomb, Q uses your ship skill, F transforms into a trio, P pauses.
 The Style button switches between Pixel and Vector looks.
-Scores go to the local leaderboard.</p>
+Scores go to the local leaderboard. Ambient bot pilots may
+keep the arena warm when it is quiet; human pilots always
+get priority and bots yield as humans join.</p>
 <p class="muted small"><span id="online"></span> <span id="assets"></span></p></header>
 <main><div class="game-shell">
 <canvas id="game" width="480" height="640" role="img" aria-label="Driftline game area. Fly with arrow keys, WASD, mouse or touch."></canvas>
@@ -2964,7 +2968,7 @@ try{localStorage.setItem("driftline-name",name)}catch{}fetch('/api/score',{metho
 ,body:JSON.stringify({name,score})}).then(function(r){msgEl.textContent=r.ok?"Score saved to leaderboard.":"Submit failed.",
 r.ok||(submitted=!1),refreshTop()}).catch(function(){submitted=!1,msgEl.textContent="Submit failed."})}document.getElementById("submit").onclick=function(){
 submitScore(!1)};function pollStatus(){document.hidden||fetch('/api/status').then(function(r){return r.json()}
-).then(function(s){document.getElementById("online").textContent=s.players_online+(s.players_online===1?" pilot":" pilots")+" online, room arena-1."}
+).then(function(s){document.getElementById("online").textContent=s.players_online+(s.players_online===1?" pilot":" pilots")+" online: "+s.humans+" human, "+s.ambient_bots+" ambient bots, rooms "+s.rooms.map(function(r){return r.name+" "+r.players+"/"+r.capacity}).join(", ")+"."}
 ).catch(function(){})}newGame(),requestAnimationFrame(frame),pollStatus(),setInterval(pollStatus,5e3),refreshTop(),
 fetch('/api/assets').then(function(r){if(!r.ok)throw new Error("assets");return r.json()}).then(function(a){document.getElementById("assets").textContent="Asset pack "+a.asset_pack+": "+a.present+"/"+a.total+" verified."}
 ).catch(function(){document.getElementById("assets").textContent="Asset pack verification unavailable."});try{
@@ -3010,7 +3014,7 @@ def _split_page(page):
 
 PAGE_SHELL, ARENA_CSS, ARENA_JS = _split_page(PAGE)
 GAME_CSS = "body{font-family:system-ui,sans-serif;background:#0b1020;color:#e8ecf8;margin:2rem}h1{letter-spacing:.05em}a{color:#8fd0ff}li{margin:.2rem 0}"
-GAME_JS = "fetch('/api/status').then(r=>r.json()).then(d=>{document.getElementById('s').textContent='Online '+d.players_online+' - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ')});fetch('/api/leaderboard').then(r=>r.json()).then(d=>{document.getElementById('board').textContent=d.scores.slice(0,10).map(s=>s.name+' '+s.score).join(' - ')});"
+GAME_JS = "fetch('/api/status').then(r=>r.json()).then(d=>{document.getElementById('s').textContent='Online '+d.players_online+' ('+d.humans+' human, '+d.ambient_bots+' ambient bots) - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ')});fetch('/api/leaderboard').then(r=>r.json()).then(d=>{document.getElementById('board').textContent=d.scores.slice(0,10).map(s=>s.name+' '+s.score).join(' - ')});"
 ARENA_JSON = ('{"rooms":[{"name":"arena-1","capacity":16},'
               '{"name":"arena-2","capacity":8},'
               '{"name":"arena-3","capacity":8}]}')
@@ -3088,11 +3092,13 @@ Game clients can also send UDP game datagrams on the same port
 (join, ping and heartbeat get real replies); the
 browser client uses the presence socket instead.</p>
 <p>Scores go to the local leaderboard. The lobby count shows how
-many pilots are around: presence is counted from browsers in the
-lobby (game, status and score activity, told apart by a session
-cookie) and joined presence sockets (ambient bot pilots
-included), and the count comes from
-polling the status API. Joining the presence socket is silent --
+many pilots are around: human pilots are counted from browsers
+in the lobby (game, status and score activity, told apart by a
+session cookie), joined presence sockets and UDP game clients
+that join or heartbeat on the game port; ambient bot pilots are
+counted on top, and the status API reports the human and
+ambient bot counts separately. The count comes from polling
+the status API. Joining the presence socket is silent --
 there is no welcome or state message. Server status:
 <a href="/api/status">/api/status</a>.</p>
 <p>The browser client is embedded in the server script. The

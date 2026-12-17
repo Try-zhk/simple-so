@@ -81,10 +81,13 @@ type driftlineState struct {
 	joinedSockets int
 	// relaySockets is the subset of joinedSockets admitted through
 	// relayReserve: relay (/ws) clients with no lobby session of
-	// their own, so each one is a distinct pilot in the union.
-	// Presence sockets are the rest (joinedSockets-relaySockets);
-	// their browsers hold lobby sessions, so they are not added
-	// on top of the session count.
+	// their own. They count for admission only (relayCountLocked,
+	// countForAdmissionLocked), never in the displayed pilot
+	// count: a relay socket is not a lobby pilot, and painting
+	// relay clients as pilots would make the lobby number track
+	// relay traffic. Presence sockets are the rest
+	// (joinedSockets-relaySockets); their browsers hold lobby
+	// sessions, so they are not added on top of the session count.
 	relaySockets int
 	// presenceKeys refcounts presence sockets by lobby session
 	// key: one browser with many tabs is one pilot, however
@@ -860,8 +863,9 @@ func (st *driftlineState) socketLeft() {
 // relay (/ws) socket, reporting whether it was admitted. Relay
 // clients hold no lobby session, so without this gate they
 // bypassed the capacity every other form enforces (presence
-// reserve, retired session cap) and were invisible in the union
-// whenever sessions outnumbered sockets. The caller that splices
+// reserve, retired session cap). The gate is admission-only:
+// relay sockets are not displayed as lobby pilots (see
+// countLocked). The caller that splices
 // a relay socket must close it when this returns false and call
 // relayLeft exactly once for every admitted socket.
 func (st *driftlineState) relayReserve() bool {
@@ -921,13 +925,19 @@ func (st *driftlineState) relayLeft() {
 	st.mu.Unlock()
 }
 
-// playersOnline is the lobby count every form of the game reports,
-// capped at the room capacity the status document advertises: game
-// sessions seen inside the TTL (keyed by distinct session cookie, else
-// by client; API polls and score submissions only refresh a session
-// the game page created) plus joined presence sockets still held. Held
-// frontend connections as such do not count: parallel connections from
-// one browser are one pilot, however many sockets they hold open.
+// playersOnline is the human lobby count every form of the game
+// reports, capped at the room capacity the status document
+// advertises: game sessions seen inside the TTL (keyed by distinct
+// session cookie, else by client; API polls and score submissions
+// only refresh a session the game page created), joined presence
+// sockets still held, and UDP game clients that joined or
+// heartbeated inside the TTL. Relay (/ws) sockets never count
+// here -- they are not lobby pilots -- though admission still
+// charges them against the room (countForAdmissionLocked). Held
+// frontend connections as such do not count: parallel connections
+// from one browser are one pilot, however many sockets they hold
+// open. Ambient bots are added on top by snapshot(), which
+// reports the human/bot split alongside the total.
 func (st *driftlineState) playersOnline() int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -963,9 +973,11 @@ func (st *driftlineState) countLocked(now time.Time, includePresence bool) int {
 	// Union, not max over everything and not a plain sum:
 	// presence sockets belong to browsers that hold (or are just
 	// creating) a lobby session, so that pair contributes
-	// max(sessions, distinct presence keys). UDP clients and
-	// relay sockets hold no lobby session, so each is a distinct
-	// pilot added on top.
+	// max(sessions, distinct presence keys). UDP clients hold no
+	// lobby session, so each is a distinct pilot added on top.
+	// Relay sockets are excluded: this is the displayed count,
+	// and relay clients are not lobby pilots. Admission keeps
+	// charging them (countForAdmissionLocked).
 	n := sessions
 	if includePresence {
 		presence := len(st.presenceKeys) + st.presenceAnon
@@ -983,16 +995,18 @@ func (st *driftlineState) countLocked(now time.Time, includePresence bool) int {
 	if udp > relayReserveSlots {
 		udp = relayReserveSlots
 	}
-	n += udp + st.relaySockets
+	n += udp
 	if n > driftlineCapacity {
 		n = driftlineCapacity
 	}
 	return n
 }
 
-// countForAdmissionLocked is countLocked for new-session
-// admission, with the UDP contribution capped at the relay
-// reserve size: UDP sources are spoofable and a join costs
+// countForAdmissionLocked is the admission count for new
+// sessions: like the displayed countLocked, plus relay sockets
+// (admission charges every held socket against the room even
+// though the display never paints relay clients as pilots), and
+// with the UDP contribution capped at the relay reserve size: UDP sources are spoofable and a join costs
 // one packet per TTL, so 24 forged joins used to refuse
 // every legitimate new web session while the room sat empty.
 // The displayed count stays the honest union; admission
@@ -1143,6 +1157,8 @@ type driftlineStatus struct {
 	Version       string          `json:"version"`
 	UptimeS       int64           `json:"uptime_s"`
 	PlayersOnline int             `json:"players_online"`
+	Humans        int             `json:"humans"`
+	AmbientBots   int             `json:"ambient_bots"`
 	Capacity      int             `json:"capacity"`
 	Rooms         []driftlineRoom `json:"rooms"`
 	AssetPack     string          `json:"asset_pack"`
@@ -1198,6 +1214,14 @@ func appendStatusFields(b []byte, snap simSnapshot, uptime int64) []byte {
 	b = strconv.AppendInt(b, uptime, 10)
 	b = append(b, `,"players_online":`...)
 	b = strconv.AppendInt(b, int64(snap.players), 10)
+	// The split is part of the document, not a footnote: the
+	// total is humans + ambient bots (snapshot keeps the three
+	// in balance), so no reader has to guess how much of the
+	// lobby is bot warm-up.
+	b = append(b, `,"humans":`...)
+	b = strconv.AppendInt(b, int64(snap.humans), 10)
+	b = append(b, `,"ambient_bots":`...)
+	b = strconv.AppendInt(b, int64(snap.bots), 10)
 	b = append(b, `,"capacity":`...)
 	b = strconv.AppendInt(b, driftlineCapacity, 10)
 	b = append(b, `,"rooms":`...)
@@ -1254,6 +1278,8 @@ func (s *runtimeState) status() driftlineStatus {
 		Version:       "1.0",
 		UptimeS:       uptime,
 		PlayersOnline: snap.players,
+		Humans:        snap.humans,
+		AmbientBots:   snap.bots,
 		Capacity:      driftlineCapacity,
 		Rooms:         snap.rooms,
 		AssetPack:     "driftline-assets-1.0",

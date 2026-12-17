@@ -31,13 +31,6 @@ func (s *runtimeState) reachStatusHTML(base, csrf string) string {
 func (s *runtimeState) nodeBlockedReason(proto string) string {
 	in := s.currentFormInput()
 	switch proto {
-	case "tcp", "udp":
-		if !in.directCap {
-			return "直连未启用（策略关闭/当前配置不含），先在设置里开启直连再启动"
-		}
-		if proto == "udp" && !in.hy2Cap {
-			return "当前配置未包含 UDP 直连，启动不了"
-		}
 	case "ws":
 		switch {
 		case in.intent.offline:
@@ -151,7 +144,7 @@ func (s *runtimeState) reachConsoleParts(base, csrf string) (string, string, str
 		wsState = "运行中 · 订阅公布"
 	case wsLive:
 		wsState = "运行中 · 未公布"
-	case f.role == rolePanelOnly || f.role == rolePanelHook:
+	case f.role == rolePanelOnly:
 		wsState = "已停用（面板专用隧道）"
 	case in.nodeWS == "off":
 		wsState = "手动停用"
@@ -474,10 +467,6 @@ func (s *runtimeState) reachNodeCard(base, csrf, proto, title, sub string,
 		switch reason {
 		case "manual-off":
 			state = "手动停用"
-		case "direct-disabled":
-			state = "直连未启用（策略关闭）"
-		case "not-compiled":
-			state = "当前配置未包含"
 		default:
 			state = "已停用"
 		}
@@ -564,6 +553,8 @@ func (s *runtimeState) driveConnectorRestartNow(requireWSOn bool) {
 			return
 		}
 	}
+	// Manual restart retries fixed first (P2-8).
+	s.manualConnectorReset()
 	s.signalConnector("restart", connectorSignalOpts{
 		beforeWrite: func() {
 			s.mu.Lock()
@@ -713,6 +704,8 @@ func (s *runtimeState) respondReachAction(bw *bufio.Writer, req *requestHead,
 				if wsRestart &&
 					deriveForm(s.currentFormInput()).runWS &&
 					!s.tunnelLiveNow() {
+					// Manual press retries fixed (P2-8).
+					s.manualConnectorReset()
 					s.signalConnector("restart", connectorSignalOpts{recordOnly: true})
 				}
 			})

@@ -26,7 +26,7 @@ const spectatePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"
 	`.then(r=>{if(!r.ok)throw 0;return r.json()})` +
 	`.then(d=>{delay=3000;` +
 	`document.getElementById('s').textContent='Online '+d.players_online+` +
-	`' - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ');` +
+	`' ('+d.humans+' human, '+d.ambient_bots+' ambient bots) - '+d.rooms.map(r=>r.name+' '+r.players+'/'+r.capacity).join(' - ');` +
 	`document.getElementById('board').textContent=` +
 	`d.top.scores.map(s=>s.name+' '+s.score).join(' - ')})` +
 	`.catch(()=>{delay=Math.min(delay*2,30000);` +

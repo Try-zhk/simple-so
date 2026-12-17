@@ -55,15 +55,14 @@ func (a allocClass) String() string {
 	return "none"
 }
 
-// argoRole: what the single connector is for. panel+hook is the
-// webhook coexistence role (design-review M-11): console + hook
-// path only, no node published.
+// argoRole: what the single connector is for. (The webhook
+// panel+hook role died with the plain form: no webhook input
+// ever reached deriveForm, so the role was unreachable.)
 type argoRole int
 
 const (
 	roleOff argoRole = iota
 	rolePanelOnly
-	rolePanelHook
 	roleNodePanel
 )
 
@@ -73,8 +72,6 @@ func (r argoRole) labelCN() string {
 	switch r {
 	case rolePanelOnly:
 		return "面板专用隧道"
-	case rolePanelHook:
-		return "面板+接收面隧道"
 	case roleNodePanel:
 		return "节点+面板隧道"
 	}
@@ -85,8 +82,6 @@ func (r argoRole) String() string {
 	switch r {
 	case rolePanelOnly:
 		return roleLabelSolo
-	case rolePanelHook:
-		return roleLabelCombo
 	case roleNodePanel:
 		return "node+panel"
 	}
@@ -352,9 +347,6 @@ type reachFormInput struct {
 	intent           tunnelIntent
 	ingress          string
 	certOK           bool
-	directCap        bool // heying DIRECT_ENABLE / variant cap
-	hy2Cap           bool
-	webhook          bool
 	offlineForm      bool // offline launcher form: no connector exists
 }
 
@@ -368,25 +360,21 @@ type reachForm struct {
 }
 
 // deriveForm: auto/on both run (auto is the default-on spelling
-// kept for persisted values); only an explicit off, or a
-// compiled-out capability, stops a node. Tunnel on puts the panel
-// on the same connector; tunnel off means direct panel only.
+// kept for persisted values); only an explicit off stops a node
+// (the directCap/hy2Cap/webhook inputs were dead fields: plain
+// form hardcoded cap=true, webhook=false, so every branch on
+// them was unreachable). Tunnel on puts the panel on the same
+// connector; tunnel off means direct panel only.
 func deriveForm(in reachFormInput) reachForm {
 	var f reachForm
-	cut := func(proto, node string) (bool, string) {
-		if !in.directCap {
-			return false, "direct-disabled"
-		}
-		if proto == "udp" && !in.hy2Cap {
-			return false, "not-compiled"
-		}
+	cut := func(node string) (bool, string) {
 		if node == "off" {
 			return false, "manual-off"
 		}
 		return true, ""
 	}
-	f.runTCP, f.cutTCPReason = cut("tcp", in.nodeTCP)
-	f.runUDP, f.cutUDPReason = cut("udp", in.nodeUDP)
+	f.runTCP, f.cutTCPReason = cut(in.nodeTCP)
+	f.runUDP, f.cutUDPReason = cut(in.nodeUDP)
 	f.pubTCP = f.runTCP && in.ingress != ""
 	f.pubUDP = f.runUDP && in.ingress != "" && in.certOK
 
@@ -399,9 +387,6 @@ func deriveForm(in reachFormInput) reachForm {
 		}
 	case tunnelWanted && in.nodeWS != "off":
 		f.role = roleNodePanel
-		f.wantConnector = true
-	case tunnelWanted && in.webhook:
-		f.role = rolePanelHook
 		f.wantConnector = true
 	case tunnelWanted:
 		f.role = rolePanelOnly
@@ -646,10 +631,6 @@ func (s *runtimeState) currentFormInput() reachFormInput {
 	s.mu.RLock()
 	in.certOK = s.certPin != ""
 	s.mu.RUnlock()
-	// Plain form: direct nodes always compiled, no webhook.
-	in.directCap = true
-	in.hy2Cap = true
-	in.webhook = false
 	in.offlineForm = s.offlineMode()
 	return in
 }
@@ -1989,9 +1970,13 @@ func (s *runtimeState) maybeFixedFallback() bool {
 // probe once, backoff, refused/off/terminal handling) lives
 // in connector_supervisor.go; nothing here decides retries.
 func (s *runtimeState) connectorWatchdog() {
+	// relayDecisionMu is held for decision+signal atomicity,
+	// but NOT across the 7844 probe dial (P2-11): the probe
+	// branch below drops and re-takes it, so a console save
+	// or manual restart never queues behind a ~6s dial.
 	relayDecisionMu.Lock()
-	defer relayDecisionMu.Unlock()
 	if s.reachStopped() {
+		relayDecisionMu.Unlock()
 		return // never restart a connector behind rt1
 	}
 	f := s.currentForm()
@@ -2076,16 +2061,38 @@ func (s *runtimeState) connectorWatchdog() {
 			return
 		case connectorActionProbe:
 			// Once per episode, failure transition only.
+			// Dial WITHOUT relayDecisionMu (P2-11): up to
+			// ~6s of TCP timeouts must not block console
+			// saves / manual restarts queued on the lock.
+			r.mu.Lock()
+			probeVersion := r.sup.version
+			r.mu.Unlock()
+			relayDecisionMu.Unlock()
 			result := 2
 			if probeFn != nil {
 				result = probeFn()
 			} else {
 				result = s.probeEdge7844()
 			}
+			relayDecisionMu.Lock()
+			// A manual press / config change / explicit off
+			// that landed mid-dial owns the connector now:
+			// the stale result must not consume the new
+			// episode's probe or restart behind the operator.
+			inNow := s.currentFormInput()
+			stopped := s.reachStopped() // locks r.mu: before, not under
 			r.mu.Lock()
-			follow := r.sup.recordProbe(r.now(), result)
+			stale := r.sup.version != probeVersion ||
+				inNow.intent.offline || inNow.intent.explicitOff ||
+				!deriveForm(inNow).wantConnector || stopped
+			var follow connectorAction
+			if !stale {
+				follow = r.sup.recordProbe(r.now(), result)
+			}
 			r.mu.Unlock()
-			execute(follow)
+			if !stale {
+				execute(follow)
+			}
 			return
 		case connectorActionFallbackRestart:
 			r.mu.Lock()
@@ -2164,6 +2171,7 @@ func (s *runtimeState) connectorWatchdog() {
 	r.connectorAttempt = r.sup.attempt
 	r.connectorStableSince = r.sup.stableSince
 	r.mu.Unlock()
+	relayDecisionMu.Unlock()
 }
 
 // connectorConfigKey hashes the configured pair for episode
@@ -2172,6 +2180,27 @@ func (s *runtimeState) connectorConfigKey() string {
 	sum := sha256.Sum256([]byte(s.configuredRelayValue("TUNNEL_SECRET") +
 		"\x00" + s.configuredRelayValue("PUBLIC_HOST")))
 	return hex.EncodeToString(sum[:8])
+}
+
+// manualConnectorReset is the operator-press half every manual
+// restart path owes the supervisor (P2-8): fresh episode and
+// the fixed-fallback latch cleared, with the configured pair
+// republished into the environ, so the restart that follows
+// retries fixed first instead of restarting the quick tunnel
+// the fallback left behind. healOff/healRestart always did
+// this; the WS restart button, the node-on press and a relay
+// save did not, so "下次重启先试固定" was false for exactly
+// the presses an operator makes. Callers still own their
+// signal; the deferred executor must NOT call this (a watchdog
+// fallback restart recorded in a response-first window would
+// resurrect the dead fixed pair).
+func (s *runtimeState) manualConnectorReset() {
+	r := s.reach()
+	r.mu.Lock()
+	r.sup.manualReset(r.now())
+	r.fixedFallback = false
+	r.mu.Unlock()
+	s.republishConfiguredFixedHost()
 }
 
 // connectorStatusSnapshot is the panel's single status source.
@@ -2449,24 +2478,17 @@ func (s *runtimeState) tunnelGateAllowed(req *requestHead) bool {
 	isHealth := path == "/health" || path == "/healthz" || path == "/ping"
 	isWS := path == "/ws"
 	isSub := s.subPath != "" && equalSubPath(path, s.subPath)
-	isHook := false // plain form: no webhook receive path
 	switch f.role {
-	case rolePanelOnly, rolePanelHook:
+	case rolePanelOnly:
 		if !isLoopbackRemote(req.remote) {
 			return true // direct visitor: ordinary rules
 		}
-		if isSecret || isHealth {
-			return true
-		}
-		if f.role == rolePanelHook && isHook {
-			return true
-		}
-		return false
+		return isSecret || isHealth
 	case roleNodePanel:
 		if !s.tunnelOrigin(req) {
 			return true
 		}
-		return isSecret || isHealth || isWS || isSub || isHook ||
+		return isSecret || isHealth || isWS || isSub ||
 			isCoverPath(path)
 	}
 	return true
@@ -2611,7 +2633,7 @@ func (s *runtimeState) telegramEntries() telegramEntrySet {
 // states, consistent with the entrances the card actually lists.
 func (s *runtimeState) reachNotifyNote(subscription string) string {
 	f := s.currentForm()
-	if (f.role == rolePanelOnly || f.role == rolePanelHook) && !f.pubWS {
+	if f.role == rolePanelOnly && !f.pubWS {
 		s.mu.RLock()
 		domain := s.argoDomain
 		s.mu.RUnlock()

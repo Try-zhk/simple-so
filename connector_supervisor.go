@@ -143,6 +143,13 @@ func (sup *connectorSupervisor) snapshot() connectorStatus {
 	st := sup.status
 	st.Version = sup.version
 	st.NextRetryAt = sup.nextTry
+	// A manual reset zeroes Mode/Proto until the next tick;
+	// the panel must not render "（/）" meanwhile (P2-7).
+	// The last desired shape is what the fresh episode will
+	// trial first, so carry it over.
+	if st.Mode == "" && sup.version > 0 {
+		st.Mode, st.Proto = trialShape(sup.lastDesired, sup.fallbackDone)
+	}
 	return st
 }
 
@@ -266,6 +273,9 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 		sup.status.Host = obs.Host
 		sup.status.Reason = ""
 		sup.status.Detail = ""
+		// Registered: an earlier blocked-probe word is stale
+		// evidence now, not a current diagnosis (P2-3).
+		sup.status.Probe7844 = ""
 		sup.trialSince = time.Time{}
 		if sup.stableSince.IsZero() {
 			sup.stableSince = now
@@ -277,6 +287,22 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 	}
 	sup.stableSince = time.Time{}
 	sup.status.Host = ""
+
+	// Parked on a blocked-7844 verdict (P2-3): later ticks
+	// (warming/stopped/off/empty) must not overwrite the
+	// named diagnosis with a generic starting state -- the
+	// panel lost "7844 被封" one tick after the probe and
+	// the operator was back to guessing why only the two
+	// direct nodes exist. The verdict stands until the park
+	// expires (ladder retry below), the connector registers
+	// (live branch above), config changes or a manual press
+	// resets the episode.
+	if sup.probeDone && sup.status.Probe7844 == "blocked" &&
+		sup.status.Reason == "edge-7844-blocked" && now.Before(sup.nextTry) {
+		sup.status.Phase = connectorFailed
+		sup.status.Detail = "edge-dial"
+		return connectorActionNone
+	}
 
 	// Terminal host incompatibility: retrying cannot heal it.
 	// Manual press (manualReset) is the rescue.
@@ -486,6 +512,12 @@ func connectorDetailCN(code string) string {
 // screenshot settles "why only two direct nodes".
 func (st connectorStatus) panelText(now time.Time) string {
 	switch st.Phase {
+	case "":
+		// Zero value: panel rendered before the first
+		// watchdog tick (P2-7). Not a failure verdict --
+		// claiming 未连通 here contradicted a live tunnel
+		// on the same card for the first minute.
+		return "隧道连接器：状态确认中（等首次巡检，约 1 分钟内刷新）"
 	case connectorOff:
 		return "隧道连接器：已关闭"
 	case connectorUp:
@@ -502,8 +534,16 @@ func (st connectorStatus) panelText(now time.Time) string {
 				waited = 0
 			}
 		}
-		s := fmt.Sprintf("隧道连接器：第 %d 试注册中（%s/%s，已等 %d 秒，%d 秒未注册自动下一步）",
-			st.Trial, st.Mode, st.Proto, waited, int(connectorRegisterTimeout.Seconds()))
+		trial := st.Trial
+		if trial < 1 {
+			trial = 1
+		}
+		shape := ""
+		if st.Mode != "" {
+			shape = st.Mode + "/" + st.Proto + "，"
+		}
+		s := fmt.Sprintf("隧道连接器：第 %d 试注册中（%s已等 %d 秒，%d 秒未注册自动下一步）",
+			trial, shape, waited, int(connectorRegisterTimeout.Seconds()))
 		if st.FellBack {
 			s += "；已降级临时+http2"
 		}

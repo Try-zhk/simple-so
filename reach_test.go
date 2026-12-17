@@ -21,7 +21,7 @@ var errTestBuild = errors.New("test build failure")
 // Form table: manual switches only (2026-12-15 ruling).
 func TestReachFormTable(t *testing.T) {
 	base := reachFormInput{nodeTCP: "auto", nodeUDP: "auto", nodeWS: "auto",
-		ingress: "203.0.113.10", certOK: true, directCap: true, hy2Cap: true}
+		ingress: "203.0.113.10", certOK: true}
 	// Default: direct nodes on+published, no tunnel requested.
 	f := deriveForm(base)
 	if !f.runTCP || !f.runUDP || !f.pubTCP || !f.pubUDP || f.role != roleOff || f.pubWS {
@@ -62,13 +62,13 @@ func TestReachFormTable(t *testing.T) {
 	if f := deriveForm(in); f.wantConnector {
 		t.Fatalf("offline started connector: %+v", f)
 	}
-	// Webhook + tunnel + WS off = panel+hook, no node steal.
+	// Tunnel + WS off = panel-only, no node steal (the old
+	// webhook panel+hook role was unreachable and is gone).
 	in = base
 	in.intent = tunnelIntent{requested: true}
 	in.nodeWS = "off"
-	in.webhook = true
-	if f := deriveForm(in); f.role != rolePanelHook || f.pubWS {
-		t.Fatalf("panel+hook: %+v", f)
+	if f := deriveForm(in); f.role != rolePanelOnly || f.pubWS || !f.wantConnector {
+		t.Fatalf("panel-only: %+v", f)
 	}
 	// No publish address: run, don't publish (never empty-address).
 	in = base
@@ -76,12 +76,11 @@ func TestReachFormTable(t *testing.T) {
 	if f := deriveForm(in); !f.runTCP || f.pubTCP || f.pubUDP {
 		t.Fatalf("no address: %+v", f)
 	}
-	// Direct cap off (heying): never resurrect.
+	// Direct nodes have no capability gate left: on runs.
 	in = base
-	in.directCap = false
 	in.nodeTCP = "on"
-	if f := deriveForm(in); f.runTCP {
-		t.Fatalf("direct cap resurrected: %+v", f)
+	if f := deriveForm(in); !f.runTCP {
+		t.Fatalf("direct on cut: %+v", f)
 	}
 	// Offline form: no connector even when tunnel requested.
 	in = base
@@ -411,7 +410,7 @@ func TestReachStatusHonest(t *testing.T) {
 	t.Setenv("TUNNEL_ENABLE", "0")
 	r := s.reach()
 	r.mu.Lock()
-	r.form = deriveForm(reachFormInput{directCap: true, hy2Cap: true,
+	r.form = deriveForm(reachFormInput{
 		ingress: "203.0.113.10", certOK: true})
 	r.formInit = true
 	r.engineBuilt, r.liveTCP, r.liveUDP = true, true, false

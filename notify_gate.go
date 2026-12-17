@@ -121,7 +121,7 @@ func (s *runtimeState) currentNotifySnapshot() notifygate.Snapshot {
 	domain := strings.TrimSpace(s.argoDomain)
 	s.mu.RUnlock()
 	expected := !disabled
-	if f := s.currentForm(); f.role == rolePanelOnly || f.role == rolePanelHook {
+	if f := s.currentForm(); f.role == rolePanelOnly {
 		expected = false // panel-only never waits for a VMess node
 	}
 	return notifygate.Snapshot{

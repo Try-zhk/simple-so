@@ -53,7 +53,6 @@ func TestConsolePlainWording(t *testing.T) {
 		"alert head":     alertHeadLine,
 		"alert lock":     alertLockLine,
 		"role solo":      roleLabelSolo,
-		"role combo":     roleLabelCombo,
 		"quick suffix":   quickTunnelSuffix,
 		"notify ident":   s.notifyIdentityAt(time.Unix(0, 0)),
 		"tg card done":   s.honeypotCardResult(time.Unix(0, 0), rotateDone, 0),
@@ -76,7 +75,7 @@ func TestConsolePlainWording(t *testing.T) {
 	// Encoded-string registry guard: every consoleText variable
 	// in console_text.go must be a registered surface above.
 	registered := map[string]bool{
-		"roleLabelSolo": true, "roleLabelCombo": true,
+		"roleLabelSolo":     true,
 		"quickTunnelSuffix": true, "notifyMarkPrefix": true,
 		"alertLockLine": true, "alertHeadLine": true,
 		"tunnelDoorPrefix": true, "tunnelCardTitle": true,

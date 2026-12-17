@@ -17,18 +17,20 @@ import (
 	"time"
 )
 
-// Served bytes are byte-identical to the pre-refactor build
-// (hashes captured from the master tree before the split).
+// Served bytes are pinned (hashes captured from the master tree
+// before the split; shell/js re-pinned when the homepage gained
+// the ambient-bot declaration and the status-driven room list).
 // The single-file page differs only by the merged <style>
-// boundary and is not served; shell/css/js must not drift.
+// boundary and is not served; shell/css/js must not drift
+// without a deliberate re-pin like that one.
 func TestGroup09ServedBytesPinned(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body []byte
 		want string
 	}{
-		"shell": {arenaShellBytes, "533ca62e2a989655c362c43e24d001bfa00dee098d27cd88d76ccbf39c9c0327"},
+		"shell": {arenaShellBytes, "b192cf45a48759339a4dfda20a1d8e342827ce75824cf7aea0c056b63969d379"},
 		"css":   {arenaCSSBytes, "8cbb16409d22b2be1f1192a2bcc592f8e1f38d427b64507c88fb594576c25195"},
-		"js":    {arenaJSBytes, "8c798365fed2847536d82a3127ef5e47e018dd58cbd795abaa426c2ddaee4e11"},
+		"js":    {arenaJSBytes, "ee1ce700a623c51a5d4f213d849afe58e9df17243213a57b318a00a965b13653"},
 		"json":  {arenaJSONBytes, "27071b10b11eba88c97b1ca2f2f2d2409b07167c96b8ffaa02d1ee2904b41a1b"},
 	} {
 		sum := sha256.Sum256(tc.body)

@@ -4083,41 +4083,32 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 	_, hostChanged := updates["PUBLIC_HOST"]
 	relayRestart := secretChanged || hostChanged
 	relaySaved := relayToggled || relayRestart
-	if secretChanged || hostChanged {
-		// Token and fixed domain are a pair: exactly one set is a
-		// dead tunnel that looks configured (token alone never
-		// publishes a host, domain alone is ignored by the quick
-		// tunnel). Reject the save with the way out spelled.
-		effSecret := s.configuredRelayValue("TUNNEL_SECRET")
-		if v, ok := updates["TUNNEL_SECRET"]; ok {
-			effSecret = v
-		}
+	// Half pair aligns with the simple logic (P2-5): a
+	// complete pair means fixed, anything else (no pair or
+	// half pair) means quick -- DecideTunnel and the
+	// connector both already degrade a half pair to a
+	// temporary tunnel, so the save must not reject filling
+	// one half first, nor cascade-clear the other half when
+	// one is cleared. The half stays in settings; completing
+	// it later goes fixed, clearing both returns to plain
+	// quick. (The old reject contradicted the decision layer
+	// and forced operators to type both halves in one save.)
+	// The one exception is the explicit __clear gesture on
+	// the secret: its field hint promises "clear = back to
+	// temporary tunnel", so it still clears the pair whole
+	// (bugfix4) instead of stranding a host-only half the
+	// operator never asked to keep.
+	if len(form["TUNNEL_SECRET__clear"]) > 0 &&
+		form["TUNNEL_SECRET__clear"][0] == "1" && secretChanged {
 		effHost := s.configuredRelayValue("PUBLIC_HOST")
 		if v, ok := updates["PUBLIC_HOST"]; ok {
 			effHost = v
 		}
-		if (effSecret == "") != (effHost == "") {
-			// Clearing one half clears the pair: the field
-			// hint promises "clear = back to temporary
-			// tunnel", so rejecting the whole save for the
-			// still-filled other half contradicted it.
-			// Filling only one half from empty still rejects.
-			switch {
-			case effSecret == "" && updates["TUNNEL_SECRET"] == "" &&
-				secretChanged && !hostChanged:
-				updates["PUBLIC_HOST"] = ""
-				hostChanged = true
-				relayRestart = true
-				relaySaved = true
-			case effHost == "" && updates["PUBLIC_HOST"] == "" &&
-				hostChanged && !secretChanged:
-				updates["TUNNEL_SECRET"] = ""
-				secretChanged = true
-				relayRestart = true
-				relaySaved = true
-			default:
-				return restart, fmt.Errorf("隧道令牌与固定域名须成对填写（固定隧道两个都填；临时隧道两个都清空）")
-			}
+		if effHost != "" && !hostChanged {
+			updates["PUBLIC_HOST"] = ""
+			hostChanged = true
+			relayRestart = true
+			relaySaved = true
 		}
 	}
 	// Pair cleared back to the temporary tunnel: a tunnel that
@@ -4377,6 +4368,13 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 		// unknown) does not cancel: the pending signal is
 		// still the only rescue in flight.
 		s.cancelDeferredConnectorDrive()
+	}
+	if relayActionSet && relayAction {
+		// Manual on / credential restart retries fixed
+		// first (P2-8): without this the fallback latch
+		// kept suppressing the fixed host even though the
+		// connector restarted onto the new pair.
+		s.manualConnectorReset()
 	}
 	if relayActionSet {
 		s.applyRelayToggle(relayAction, relayActionRestart)

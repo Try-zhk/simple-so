@@ -106,7 +106,7 @@ func TestDefaultThreeNodes(t *testing.T) {
 	delete(s.envOverrides, "NODE_HOST")
 	s.mu.Unlock()
 	f := deriveForm(reachFormInput{ingress: "198.51.100.99", certOK: true,
-		directCap: true, hy2Cap: true, nodeTCP: "auto", nodeUDP: "off", nodeWS: "auto"})
+		nodeTCP: "auto", nodeUDP: "off", nodeWS: "auto"})
 	if !f.runTCP || !f.pubTCP || f.runUDP {
 		t.Fatalf("default-three form: %+v", f)
 	}

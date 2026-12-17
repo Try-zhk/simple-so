@@ -346,8 +346,7 @@ func (s *runtimeState) tgNotifyFacts() tgNotifyFacts {
 	sub := s.refreshSubscription()
 	if !ready && !warming && up && host != "" {
 		f := s.currentForm()
-		ready = !f.runWS || f.role == rolePanelOnly ||
-			f.role == rolePanelHook || subHasWSNode(sub)
+		ready = !f.runWS || f.role == rolePanelOnly || subHasWSNode(sub)
 	}
 	chat, token := s.tgCreds()
 	apiBase := s.notifyAPIBase()

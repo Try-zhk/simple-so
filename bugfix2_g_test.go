@@ -17,7 +17,8 @@ import (
 	"time"
 )
 
-// G: online is a union (sessions/presence pair + UDP + relay),
+// G: online is a union (sessions/presence pair + UDP; relay
+// sockets count for admission only, never in the display),
 // expired sessions are not revived by refresh-only touches, and
 // the relay capacity gate is atomic.
 func TestBugfix2GOnlineUnionTTLRelayGate(t *testing.T) {
@@ -38,20 +39,29 @@ func TestBugfix2GOnlineUnionTTLRelayGate(t *testing.T) {
 	st.socketLeft()
 	st.socketLeft()
 	st.socketLeft()
-	// Relay sockets hold no session: each adds a distinct pilot
-	// on top of the two sessions and the UDP client.
+	// Relay sockets hold no session and are not lobby pilots:
+	// the displayed count stays at the two sessions plus the
+	// UDP client however many relay sockets are held, while
+	// admission still charges them against the room.
 	if !st.relayReserve() || !st.relayReserve() {
 		t.Fatal("relayReserve refused below capacity")
 	}
-	if got := st.playersOnline(); got != 5 {
-		t.Fatalf("online with relay = %d, want 5", got)
+	if got := st.playersOnline(); got != 3 {
+		t.Fatalf("online with relay = %d, want 3 (relay not displayed)", got)
+	}
+	st.mu.Lock()
+	adm := st.countForAdmissionLocked(time.Now())
+	st.mu.Unlock()
+	if adm != 5 {
+		t.Fatalf("admission count with relay = %d, want 5", adm)
 	}
 	st.relayLeft()
-	if got := st.playersOnline(); got != 4 {
-		t.Fatalf("online after relayLeft = %d, want 4", got)
+	if got := st.playersOnline(); got != 3 {
+		t.Fatalf("online after relayLeft = %d, want 3", got)
 	}
 	// Capacity gate: exactly the remaining room is admitted, a
-	// refusal does not count, and the total caps at capacity.
+	// refusal does not count, and the display never paints the
+	// relay-held room as pilots.
 	admitted := 0
 	for st.relayReserve() {
 		admitted++
@@ -59,13 +69,13 @@ func TestBugfix2GOnlineUnionTTLRelayGate(t *testing.T) {
 			t.Fatal("relayReserve admitted past capacity")
 		}
 	}
-	if got := st.playersOnline(); got != driftlineCapacity {
-		t.Fatalf("online at gate = %d, want %d", got, driftlineCapacity)
+	if got := st.playersOnline(); got != 3 {
+		t.Fatalf("online at gate = %d, want 3 (relay not displayed)", got)
 	}
 	if st.relayReserve() {
 		t.Fatal("relayReserve admitted at capacity")
 	}
-	if got := st.playersOnline(); got != driftlineCapacity {
+	if got := st.playersOnline(); got != 3 {
 		t.Fatalf("refused relay changed count to %d", got)
 	}
 
@@ -345,8 +355,8 @@ func TestBugfix2GRelayDownstreamCapacityGate(t *testing.T) {
 	head := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n" +
 		"Connection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n"
 
-	// Admitted: counted as one relay pilot for the splice's life,
-	// released when it ends.
+	// Admitted: charged to admission for the splice's life and
+	// released when it ends, but never displayed as a pilot.
 	s := &runtimeState{envOverrides: map[string]string{"SIM_PLAYERS": "0"}}
 	dst, client := net.Pipe()
 	inbound, src := net.Pipe()
@@ -371,8 +381,15 @@ func TestBugfix2GRelayDownstreamCapacityGate(t *testing.T) {
 			break
 		}
 	}
-	if n := s.driftState().playersOnline(); n != 1 {
-		t.Fatalf("online during relay splice = %d, want 1", n)
+	if n := s.driftState().playersOnline(); n != 0 {
+		t.Fatalf("online during relay splice = %d, want 0 (relay not displayed)", n)
+	}
+	st1 := s.driftState()
+	st1.mu.Lock()
+	adm1 := st1.countForAdmissionLocked(time.Now())
+	st1.mu.Unlock()
+	if adm1 != 1 {
+		t.Fatalf("admission during relay splice = %d, want 1", adm1)
 	}
 	_ = inbound.Close()
 	<-done
@@ -421,8 +438,8 @@ func TestBugfix2GRelayDownstreamCapacityGate(t *testing.T) {
 		!strings.Contains(string(raw), `"capacity":32`) {
 		t.Fatalf("over-capacity relay answer = %q, want 503 room full", raw)
 	}
-	if n := st2.playersOnline(); n != driftlineCapacity {
-		t.Fatalf("online after refused relay = %d, want %d", n, driftlineCapacity)
+	if n := st2.playersOnline(); n != 0 {
+		t.Fatalf("online after refused relay = %d, want 0 (relay not displayed)", n)
 	}
 	for i := 0; i < driftlineCapacity; i++ {
 		st2.relayLeft()

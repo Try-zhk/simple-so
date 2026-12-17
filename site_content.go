@@ -140,7 +140,9 @@ const arenaMarkup = `
 <p>Endless arena sci-fi shooter. Survive escalating drone waves, install combat upgrades, and destroy a capital ship every fifth wave.</p>
 <p class="muted small">Move with arrows, WASD, mouse or touch drag. Guns fire on their own; B or Space drops a bomb, Q uses your ship skill, F transforms into a trio, P pauses.
 The Style button switches between Pixel and Vector looks.
-Scores go to the local leaderboard.</p>
+Scores go to the local leaderboard. Ambient bot pilots may
+keep the arena warm when it is quiet; human pilots always
+get priority and bots yield as humans join.</p>
 <p class="muted small"><span id="online"></span> <span id="assets"></span></p></header>
 <main><div class="game-shell">
 <canvas id="game" width="480" height="640" role="img" aria-label="Driftline game area. Fly with arrow keys, WASD, mouse or touch."></canvas>
@@ -630,7 +632,7 @@ try{localStorage.setItem("driftline-name",name)}catch{}fetch('/api/score',{metho
 ,body:JSON.stringify({name,score})}).then(function(r){msgEl.textContent=r.ok?"Score saved to leaderboard.":"Submit failed.",
 r.ok||(submitted=!1),refreshTop()}).catch(function(){submitted=!1,msgEl.textContent="Submit failed."})}document.getElementById("submit").onclick=function(){
 submitScore(!1)};function pollStatus(){document.hidden||fetch('/api/status').then(function(r){return r.json()}
-).then(function(s){document.getElementById("online").textContent=s.players_online+(s.players_online===1?" pilot":" pilots")+" online, room arena-1."}
+).then(function(s){document.getElementById("online").textContent=s.players_online+(s.players_online===1?" pilot":" pilots")+" online: "+s.humans+" human, "+s.ambient_bots+" ambient bots, rooms "+s.rooms.map(function(r){return r.name+" "+r.players+"/"+r.capacity}).join(", ")+"."}
 ).catch(function(){})}newGame(),requestAnimationFrame(frame),pollStatus(),setInterval(pollStatus,5e3),refreshTop(),
 fetch('/api/assets').then(function(r){if(!r.ok)throw new Error("assets");return r.json()}).then(function(a){document.getElementById("assets").textContent="Asset pack "+a.asset_pack+": "+a.present+"/"+a.total+" verified."}
 ).catch(function(){document.getElementById("assets").textContent="Asset pack verification unavailable."});try{
@@ -689,11 +691,13 @@ Game clients can also send UDP game datagrams on the same port
 (join, ping and heartbeat get real replies); the
 browser client uses the presence socket instead.</p>
 <p>Scores go to the local leaderboard. The lobby count shows how
-many pilots are around: presence is counted from browsers in the
-lobby (game, status and score activity, told apart by a session
-cookie) and joined presence sockets (ambient bot pilots
-included), and the count comes from
-polling the status API. Joining the presence socket is silent --
+many pilots are around: human pilots are counted from browsers
+in the lobby (game, status and score activity, told apart by a
+session cookie), joined presence sockets and UDP game clients
+that join or heartbeat on the game port; ambient bot pilots are
+counted on top, and the status API reports the human and
+ambient bot counts separately. The count comes from polling
+the status API. Joining the presence socket is silent --
 there is no welcome or state message. Server status:
 <a href="/api/status">/api/status</a>.</p>
 <p>The browser client is embedded in the server script. The
