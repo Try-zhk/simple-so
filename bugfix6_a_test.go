@@ -581,7 +581,7 @@ func TestBugfix6SessionEpoch(t *testing.T) {
 	if id == "" || sess == nil {
 		t.Fatal("post-change session mint failed")
 	}
-	sess.created = time.Now().Add(-25 * time.Hour)
+	sess.created = time.Now().Add(-adminSessionMaxAge - time.Hour)
 	sess.expires = time.Now().Add(time.Hour)
 	if g.session(id, "secret") != nil {
 		t.Fatal("session outlived absolute lifetime cap")
