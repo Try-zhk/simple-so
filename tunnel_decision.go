@@ -204,24 +204,3 @@ func firstNonEmpty(get func(string) string, keys ...string) string {
 	}
 	return ""
 }
-
-// nextFixedFailed advances the one latch. It sets only when the running
-// decision was fixed and registration failed (warming timeout or connector
-// death before up); it never clears within a run -- clearing is what a
-// process restart is for, and a pair saved mid-run after a degradation
-// takes effect on that restart, not by silently un-degrading.
-func nextFixedFailed(prev bool, running TunnelDecision, registrationFailed bool) bool {
-	if prev {
-		return true
-	}
-	return running.Mode == TunnelFixed && registrationFailed
-}
-
-// tunnelPublishable is the whole publish rule for the tunnel node:
-// registered (up, with the host registration actually assigned or
-// confirmed) and the WS node not individually switched off. Fixed hosts
-// are not published while merely starting -- an unregistered fixed name
-// is a dead node -- and no failure vocabulary suppresses a live one.
-func tunnelPublishable(up bool, registeredHost string, nodeWSOff bool) bool {
-	return up && registeredHost != "" && !nodeWSOff
-}

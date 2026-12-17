@@ -123,6 +123,59 @@ func TestBugfix9FResolveTunnelStart(t *testing.T) {
 	}
 }
 
+// Domain judgement matches the core's normalizeRelayHost:
+// scheme/path/trailing dots/case are stripped before the
+// temporary-name check, label syntax is validated, and an
+// invalid or temporary name in any spelling degrades to
+// quick instead of running fixed on a dead hostname.
+func TestBugfix9FResolveTunnelStartDomainNormalization(t *testing.T) {
+	cases := []struct {
+		domain     string
+		wantToken  string
+		wantDomain string
+	}{
+		// Fixed names normalise to the canonical spelling.
+		{"fixed.example.test", "tok", "fixed.example.test"},
+		{"Fixed.Example.Test", "tok", "fixed.example.test"},
+		{"fixed.example.test.", "tok", "fixed.example.test"},
+		{"fixed.example.test..", "tok", "fixed.example.test"},
+		{"https://fixed.example.test/", "tok", "fixed.example.test"},
+		{"https://fixed.example.test/path?x=1", "tok", "fixed.example.test"},
+		{"  fixed.example.test  ", "tok", "fixed.example.test"},
+		{"xn--fiq228c.example.test", "tok", "xn--fiq228c.example.test"},
+		// Temporary names are quick in every spelling.
+		{"abc.trycloudflare.com", "", ""},
+		{"ABC.TryCloudflare.COM", "", ""},
+		{"abc.trycloudflare.com.", "", ""},
+		{"abc.trycloudflare.com..", "", ""},
+		{"https://abc.trycloudflare.com/", "", ""},
+		{"https://abc.trycloudflare.com/path", "", ""},
+		// Invalid names are quick, never a fixed pair half.
+		{"", "", ""},
+		{"a..b.example.test", "", ""},
+		{"-bad.example.test", "", ""},
+		{"bad-.example.test", "", ""},
+		{"_bad.example.test", "", ""},
+		{"*.example.test", "", ""},
+		{"bad name.example.test", "", ""},
+		{"user@fixed.example.test", "", ""},
+		{"fixed.example.test:443", "", ""},
+		{"203.0.113.9", "", ""},
+		{"https://203.0.113.9/", "", ""},
+		{"999.999.999.999", "", ""},
+		{"123", "", ""},
+		{"localhost", "", ""},
+		{"LOCALHOST.", "", ""},
+	}
+	for _, c := range cases {
+		tok, dom, refuse := resolveTunnelStart("fixed", "tok", c.domain)
+		if tok != c.wantToken || dom != c.wantDomain || refuse != "" {
+			t.Errorf("resolveTunnelStart(fixed,tok,%q)=(%q,%q,%q) want (%q,%q,\"\")",
+				c.domain, tok, dom, refuse, c.wantToken, c.wantDomain)
+		}
+	}
+}
+
 // Simple logic: stock mode=quick + complete pair runs FIXED
 // (pair decides); orphan token / domain-only run quick.
 func TestBugfix9FPairMeansFixedModeIgnored(t *testing.T) {

@@ -976,6 +976,76 @@ func tunnelToken() string {
 }
 func tunnelDomain() string { return firstEnv("PUBLIC_HOST", "ARGO_DOMAIN") }
 
+// normalizeRelayHost mirrors the core's normalizeRelayHost
+// (link.go) exactly: strip scheme/path/query/fragment,
+// lowercase, strip trailing dots, then label-syntax
+// validation (no empty/overlong/hyphen-edged labels, no
+// underscore/wildcard/unicode, no IP literal, no localhost,
+// no all-numeric address shape). The two modules read the
+// same PUBLIC_HOST/ARGO_DOMAIN environ, so they must judge
+// it by the same rule: the old suffix-only check here let
+// https://old.trycloudflare.com/ and
+// old.trycloudflare.com.. through as a "fixed" domain (the
+// temp suffix no longer ended the raw string), and let
+// illegal spellings (a..b, _x.example.com, an IP) run fixed
+// and publish a hostname no client can handshake with,
+// while the core had already judged the same value
+// temp/invalid and expected quick.
+func normalizeRelayHost(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if i := strings.Index(v, "://"); i >= 0 {
+		v = strings.TrimSpace(v[i+3:])
+	}
+	if i := strings.IndexAny(v, "/?#"); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	v = strings.ToLower(strings.TrimRight(v, "."))
+	if v == "" || len(v) > 253 {
+		return ""
+	}
+	if strings.ContainsAny(v, " \t\r\n\\@,;:") {
+		return ""
+	}
+	if net.ParseIP(strings.Trim(v, "[]")) != nil {
+		return ""
+	}
+	if strings.EqualFold(v, "localhost") {
+		return ""
+	}
+	allNumeric := true
+	for _, label := range strings.Split(v, ".") {
+		if label == "" || len(label) > 63 ||
+			label[0] == '-' || label[len(label)-1] == '-' {
+			return ""
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if c >= '0' && c <= '9' {
+				continue
+			}
+			allNumeric = false
+			if c >= 'a' && c <= 'z' || c == '-' {
+				continue
+			}
+			return ""
+		}
+	}
+	if allNumeric {
+		return ""
+	}
+	return v
+}
+
+// isTempRelayHost judges an already-normalised hostname,
+// same as the core's: a temporary quick-tunnel name is
+// registration output, never half of a fixed pair.
+func isTempRelayHost(host string) bool {
+	return strings.HasSuffix(host, ".trycloudflare.com")
+}
+
 // resolveTunnelStart: simple logic (2026-12-16 user ruling).
 // The tunnel switch (caller) decides whether a tunnel runs;
 // TUNNEL_MODE is ignored. A complete credential pair
@@ -992,8 +1062,12 @@ func resolveTunnelStart(mode, token, domain string) (string, string, string) {
 	// instead of refusing to start. The switch (caller) alone
 	// decides whether start is asked at all.
 	_ = mode
-	if token != "" && domain != "" && !strings.HasSuffix(strings.ToLower(strings.TrimSuffix(domain, ".")), ".trycloudflare.com") {
-		return token, domain, ""
+	// Judge the domain by the core's normalisation, and run
+	// (and publish) the normalised spelling: an invalid or
+	// temporary name in any spelling is no pair half, so it
+	// degrades to quick like a half pair.
+	if host := normalizeRelayHost(domain); token != "" && host != "" && !isTempRelayHost(host) {
+		return token, host, ""
 	}
 	return "", "", ""
 }

@@ -121,3 +121,48 @@ func TestMaybeFixedFallbackProtocolOnly(t *testing.T) {
 		t.Fatal("protocol-only fallback must not burn fixed-fallback latch")
 	}
 }
+
+// After fixed fallback, a fixed name still in the live
+// environ (libc) must not shadow the live quick name under
+// the other spelling: the libc branch carries the same
+// fellBack guard as the snapshot branch.
+func TestRelayHostAfterFixedFallbackLibcFixedSkipped(t *testing.T) {
+	t.Setenv("PUBLIC_HOST", "fixed.example.com")
+	t.Setenv("ARGO_DOMAIN", "live-temp.trycloudflare.com")
+	s := &runtimeState{envOverrides: map[string]string{}}
+	r := s.reach()
+	r.mu.Lock()
+	r.fixedFallback = true
+	r.mu.Unlock()
+	if got := s.relayHost(); got != "live-temp.trycloudflare.com" {
+		t.Fatalf("after fallback relayHost=%q want live temp, not libc fixed", got)
+	}
+	t.Setenv("ARGO_DOMAIN", "")
+	if got := s.relayHost(); got != "" {
+		t.Fatalf("after fallback relayHost=%q want \"\" (dead fixed only)", got)
+	}
+}
+
+// configuredRelayValue blanks a temporary hostname in any
+// spelling (scheme/path/trailing dots/case), not only the
+// canonical suffix form.
+func TestConfiguredRelayValueBlanksTempSpellings(t *testing.T) {
+	s := &runtimeState{envOverrides: map[string]string{}}
+	for _, raw := range []string{
+		"old.trycloudflare.com",
+		"OLD.TryCloudflare.COM",
+		"old.trycloudflare.com.",
+		"old.trycloudflare.com..",
+		"https://old.trycloudflare.com/",
+		"https://old.trycloudflare.com/path",
+	} {
+		t.Setenv("PUBLIC_HOST", raw)
+		if got := s.configuredRelayValue("PUBLIC_HOST"); got != "" {
+			t.Errorf("configuredRelayValue(%q)=%q want \"\"", raw, got)
+		}
+	}
+	t.Setenv("PUBLIC_HOST", "fixed.example.com")
+	if got := s.configuredRelayValue("PUBLIC_HOST"); got != "fixed.example.com" {
+		t.Fatalf("configuredRelayValue fixed=%q want fixed.example.com", got)
+	}
+}

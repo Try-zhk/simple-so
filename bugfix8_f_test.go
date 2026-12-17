@@ -311,7 +311,10 @@ func assertKnobOut(t *testing.T, rel, out string) {
 // decision. With the cgroup reader stubbed low, empty and
 // garbage LOW_MEM enter the low gate without injecting
 // environ LOW_MEM=1; explicit spellings (incl. +1 and long
-// integers) decide and normalise; explicit off stays off.
+// integers) decide locally; explicit off stays off. The
+// launcher never rewrites environ LOW_MEM in any spelling:
+// the core (lowmem.go) is the single writer that normalises
+// it, so want_env is always the raw value unchanged.
 func TestBugfix8FPrewarmGateLocalDecision(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -331,10 +334,8 @@ for rel in ("launcher/python/thin/app.py",
     for raw, want_local, want_env in [
             ("", True, ""), ("  ", True, "  "),
             ("maybe", True, "maybe"), ("-1", True, "-1"),
-            ("+1", True, "1"), ("1234567890", True, "1"),
+            ("+1", True, "+1"), ("1234567890", True, "1234567890"),
             ("0", False, "0"), ("off", False, "off")]:
-        if raw == "off":
-            want_env = "0"
         os.environ["LOW_MEM"] = raw
         os.environ.pop("RESOURCE_TIER", None)
         ns = {"os": os, "re": re, "ctypes": ctypes}
@@ -371,8 +372,8 @@ for (const rel of ['launcher/node/thin/index.js',
   seg = seg.slice(0, fnStart) +
     'function memCapLow() { return true; }' + seg.slice(fnEnd);
   const cases = [['', true, ''], ['maybe', true, 'maybe'],
-    ['-1', true, '-1'], ['+1', true, '1'],
-    ['1234567890', true, '1'], ['0', false, '0']];
+    ['-1', true, '-1'], ['+1', true, '+1'],
+    ['1234567890', true, '1234567890'], ['0', false, '0']];
   for (const [raw, wantLocal, wantEnv] of cases) {
     process.env.LOW_MEM = raw;
     delete process.env.RESOURCE_TIER;

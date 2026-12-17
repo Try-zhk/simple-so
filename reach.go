@@ -713,8 +713,8 @@ func (s *runtimeState) relayPairComplete() bool {
 func (s *runtimeState) relayPairSet() bool {
 	// A temp hostname in any spelling is the running (or a
 	// previous) connector's output, not a configured pair
-	// half: configuredRelayValue only blanks the canonical
-	// suffix spelling, so judge the normalised value.
+	// half: configuredRelayValue blanks it by normalised
+	// spelling, and relayHostCandidate judges the rest.
 	return s.configuredRelayValue("TUNNEL_SECRET") != "" ||
 		relayHostCandidate(s.configuredRelayValue("PUBLIC_HOST"), false) != ""
 }
@@ -1006,6 +1006,62 @@ func (s *runtimeState) engineSettingsStale() bool {
 // invert the operator's switch with no self-heal.
 var relayDecisionMu sync.Mutex
 
+// connectorSignalOpts carries the per-caller bookkeeping that
+// legitimately differs between signal paths; the signalling
+// sequence itself lives only in signalConnector.
+type connectorSignalOpts struct {
+	// deferrable: record in an open response-first window
+	// instead of writing (a tunnel-origin save must not cut
+	// its own response). The delayed node restart is the one
+	// non-deferrable path: it already waited and revalidated.
+	deferrable bool
+	// recordOnly: only merge into the pending deferred slot,
+	// never write (WS-restart record inside an open window;
+	// a closed window must stay silent, not write at once).
+	recordOnly bool
+	// Captured test hooks (nil in production, and on paths
+	// that never honoured them: toggle, delayed restart).
+	hook        func(on bool)
+	actionHook  func(action string)
+	onDeferred  func() // action recorded, not written
+	beforeWrite func() // immediately before the write attempt
+}
+
+// signalConnector is the single entry for every connector
+// signal -- form drive, console toggle, delayed node restart,
+// watchdog -- owning the one sequence: record deferred, else
+// test hook, else beforeWrite, else writeRelayWant (the
+// physical single writer). Writing callers hold
+// relayDecisionMu so decision+write stay atomic; their gates
+// (stopped latch, explicit/hard off, role) stay with them, as
+// those gates also guard their other side effects. recordOnly
+// writes nothing and needs no decision lock. attempted=false
+// means recorded/hook-consumed; else err is the write result.
+func (s *runtimeState) signalConnector(action string, opts connectorSignalOpts) (attempted bool, err error) {
+	if opts.recordOnly {
+		s.recordDeferredConnectorDrive(action)
+		return false, nil
+	}
+	if opts.deferrable && s.recordDeferredConnectorDrive(action) {
+		if opts.onDeferred != nil {
+			opts.onDeferred()
+		}
+		return false, nil
+	}
+	if opts.actionHook != nil {
+		opts.actionHook(action)
+		return false, nil
+	}
+	if opts.hook != nil {
+		opts.hook(action != "off")
+		return false, nil
+	}
+	if opts.beforeWrite != nil {
+		opts.beforeWrite()
+	}
+	return true, s.writeRelayWant(action)
+}
+
 // --- deferred connector drive (response-first save) ---
 
 // beginDeferredConnectorDrive opens a deferral window for
@@ -1210,30 +1266,22 @@ func (s *runtimeState) driveConnector(f reachForm, in reachFormInput, pairCleare
 	actionHook := r.connectorActionFn
 	r.mu.Unlock()
 	drive := func(action string) {
-		// Response-first window (tunnel-origin save): record
-		// the signal instead of writing it, so it cannot
-		// stop/restart the connector carrying this save's
-		// own response. Bookkeeping in the caller still
-		// runs synchronously; only the relay.want write
-		// (and the disableArgo clear that pairs with an
-		// on/restart) waits for the deferred executor.
-		if s.recordDeferredConnectorDrive(action) {
-			return
-		}
-		if actionHook != nil {
-			actionHook(action)
-			return
-		}
-		if hook != nil {
-			hook(action != "off")
-			return
-		}
-		if action != "off" {
-			s.mu.Lock()
-			s.disableArgo = false
-			s.mu.Unlock()
-		}
-		s.writeRelayWant(action)
+		// Bookkeeping in the caller still runs synchronously;
+		// only the relay.want write (and the disableArgo clear
+		// that pairs with an on/restart) waits for the
+		// deferred executor in a response-first window.
+		s.signalConnector(action, connectorSignalOpts{
+			deferrable: true,
+			hook:       hook,
+			actionHook: actionHook,
+			beforeWrite: func() {
+				if action != "off" {
+					s.mu.Lock()
+					s.disableArgo = false
+					s.mu.Unlock()
+				}
+			},
+		})
 	}
 	// healOff re-asserts a LINK_FAIL=off verdict: the form wants a
 	// connector, nothing hard-off forbids it, yet the
@@ -2087,24 +2135,20 @@ func (s *runtimeState) connectorWatchdog() {
 		if act == connectorActionOn {
 			signal = "on"
 		}
-		if s.recordDeferredConnectorDrive(signal) {
-			return // response-first window
-		}
-		if actionHook != nil {
-			actionHook(signal)
-			return
-		}
-		if hook != nil {
-			hook(true)
-			return
-		}
-		if act == connectorActionOn {
-			s.mu.Lock()
-			s.disableArgo = false
-			s.linkGen++
-			s.mu.Unlock()
-		}
-		if err := s.writeRelayWant(signal); err != nil {
+		_, err := s.signalConnector(signal, connectorSignalOpts{
+			deferrable: true,
+			hook:       hook,
+			actionHook: actionHook,
+			beforeWrite: func() {
+				if act == connectorActionOn {
+					s.mu.Lock()
+					s.disableArgo = false
+					s.linkGen++
+					s.mu.Unlock()
+				}
+			},
+		})
+		if err != nil {
 			r.mu.Lock()
 			r.sup.actionFailed(r.now())
 			r.mu.Unlock()

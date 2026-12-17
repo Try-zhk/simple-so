@@ -168,7 +168,16 @@ func (s *runtimeState) relayHost() string {
 	}
 	for _, key := range []string{"PUBLIC_HOST", "ARGO_DOMAIN"} {
 		if v, ok := envFromLibc(key); ok {
-			if host := relayHostCandidate(v, true); host != "" {
+			// Same fellBack guard as the snapshot branch
+			// below: after fixed registration failed this
+			// run, a fixed name still sitting in the live
+			// environ (uncleared alias, republish race) is
+			// the dead pair, not the live host -- only the
+			// quick temporary name may win, otherwise it
+			// shadows the live temp name under the other
+			// spelling and republishes the dead entrance.
+			if host := relayHostCandidate(v, true); host != "" &&
+				!(fellBack && !isTempRelayHost(host)) {
 				return host
 			}
 		}

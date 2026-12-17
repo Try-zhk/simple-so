@@ -580,14 +580,17 @@ func (s *runtimeState) driveConnectorRestartNow(requireWSOn bool) {
 			return
 		}
 	}
-	s.mu.Lock()
-	s.disableArgo = false
-	s.mu.Unlock()
-	r := s.reach()
-	r.mu.Lock()
-	r.connectorMayRun = true
-	r.mu.Unlock()
-	_ = s.writeRelayWant("restart")
+	s.signalConnector("restart", connectorSignalOpts{
+		beforeWrite: func() {
+			s.mu.Lock()
+			s.disableArgo = false
+			s.mu.Unlock()
+			r := s.reach()
+			r.mu.Lock()
+			r.connectorMayRun = true
+			r.mu.Unlock()
+		},
+	})
 }
 
 // scheduleConnectorRestart fires the restart signal after
@@ -726,7 +729,7 @@ func (s *runtimeState) respondReachAction(bw *bufio.Writer, req *requestHead,
 				if wsRestart &&
 					deriveForm(s.currentFormInput()).runWS &&
 					!s.tunnelLiveNow() {
-					s.recordDeferredConnectorDrive("restart")
+					s.signalConnector("restart", connectorSignalOpts{recordOnly: true})
 				}
 			})
 		adminSaveMu.Unlock()

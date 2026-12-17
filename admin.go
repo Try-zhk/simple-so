@@ -920,6 +920,11 @@ func (s *runtimeState) configuredRelayValue(key string) string {
 		v, ok := s.envOverrides[key]
 		s.mu.RUnlock()
 		if ok {
+			// A temp name in settings (hand-edited/replayed)
+			// is residue, not configuration, same as below.
+			if key == "PUBLIC_HOST" && tempRelayHostValue(v) {
+				return ""
+			}
 			return strings.TrimSpace(v)
 		}
 		// Console owns the relay toggle but never saved this
@@ -928,7 +933,12 @@ func (s *runtimeState) configuredRelayValue(key string) string {
 		// unrelated save must not mirror it into settings.)
 	}
 	v := strings.TrimSpace(s.getEnv(key, ""))
-	if key == "PUBLIC_HOST" && strings.HasSuffix(strings.ToLower(v), quickTunnelSuffix) {
+	// Judge temp by the normalised spelling (tempRelayHostValue),
+	// not a raw suffix match: https://old.trycloudflare.com/ or
+	// old.trycloudflare.com. is the same dead temporary residue
+	// and must blank the same way, or the console shows it as
+	// the configured fixed hostname.
+	if key == "PUBLIC_HOST" && tempRelayHostValue(v) {
 		return ""
 	}
 	return v
@@ -2322,14 +2332,11 @@ func (s *runtimeState) applyRelayToggle(on bool, restart bool) {
 		on = false
 		restart = false
 	}
-	// Response-first window (tunnel-origin console save):
-	// record the signal instead of writing relay.want, so
-	// stopping/restarting the connector cannot cut the
-	// save response travelling through that connector.
-	// The deferred executor revalidates and signals after
-	// the response flushes. An on/restart still clears
-	// disableArgo now (form/subscription state), but
-	// tunnelUp is left for the connector's own report.
+	// In a response-first window the deferred executor
+	// revalidates and signals after the response flushes;
+	// an on/restart still clears disableArgo now
+	// (form/subscription state), but tunnelUp is left for
+	// the connector's own report.
 	action := "on"
 	switch {
 	case !on:
@@ -2337,32 +2344,30 @@ func (s *runtimeState) applyRelayToggle(on bool, restart bool) {
 	case restart:
 		action = "restart"
 	}
-	if s.recordDeferredConnectorDrive(action) {
-		if on {
+	attempted, _ := s.signalConnector(action, connectorSignalOpts{
+		deferrable: true,
+		onDeferred: func() {
+			if on {
+				s.mu.Lock()
+				s.disableArgo = false
+				s.linkGen++
+				s.mu.Unlock()
+			}
+		},
+		beforeWrite: func() {
 			s.mu.Lock()
-			s.disableArgo = false
+			s.disableArgo = !on
 			s.linkGen++
+			if !on {
+				s.tunnelUp = false
+				s.tunnelErr = "off"
+			}
 			s.mu.Unlock()
-		}
-		return
+		},
+	})
+	if attempted {
+		go s.refreshSubscription()
 	}
-	s.mu.Lock()
-	s.disableArgo = !on
-	s.linkGen++
-	if !on {
-		s.tunnelUp = false
-		s.tunnelErr = "off"
-	}
-	s.mu.Unlock()
-	switch {
-	case !on:
-		s.writeRelayWant("off")
-	case restart:
-		s.writeRelayWant("restart")
-	default:
-		s.writeRelayWant("on")
-	}
-	go s.refreshSubscription()
 }
 
 // --- HTTP handling ----------------------------------------------------------
