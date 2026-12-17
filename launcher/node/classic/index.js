@@ -696,9 +696,18 @@ function applyLowMem() {
     if (!lowMemActive()) return false;
     // 自动档不写 environ（单写者口径与 thin 一致）：核心与
     // 隧道模块各自按同一 cgroup 定档。
-    // 不报具体档位数字：随限额分档，写死一档在更小限额
-    // 上就是撒谎；实际值看核心 diag。
-    console.log('low-memory profile: small-memory target');
+    // 日志口径（P2-4）：显式开档与 cgroup 自动档分开说，
+    // 显式开在大机器上不冒充"小内存机器"；不报具体堆比例/
+    // 连接数（随限额分档，写死一档就是撒谎，看核心 diag）。
+    const limit = cgroupMemoryLimit();
+    const cgroup = limit ? (limit >> 20) + ' MB' : 'unreadable';
+    if (explicit) {
+        console.log('low-memory profile: explicitly enabled ' +
+                    '(cgroup ' + cgroup + ')');
+    } else {
+        console.log('low-memory profile: auto (cgroup ' + cgroup +
+                    ', ceiling ' + (LOW_MEM_CEILING >> 20) + ' MB)');
+    }
     // Node 宿主本身常驻就比 Python 大一截，V8 堆又没有上限：
     // 小内存上优先 Python 启动器，或给 V8 一个上限（不自动
     // re-exec，改启动命令是操作员的决定）。
@@ -718,12 +727,18 @@ function applyLowMem() {
 }
 
 function noteLowMemTunnelSkip() {
-    // lowmem 跳过隧道时说清后果，免得 vmess 入口消失得无声无息。
-    if (lowMemActive() && noEgress() && tunnelRequested()) {
-        console.log('low-memory profile: tunnel module skipped to fit ' +
-                    'small memory; the vmess node will not appear. Set ' +
-                    'TUNNEL_ENABLE=1 in the environment to force it ' +
-                    '(OOM risk on small-memory machines).');
+    // lowmem 不在启动时拉隧道模块时说清后果（P2-4 日志口径，
+    // 与 Python 同文）：只是启动时不拉，不是永久关——核心
+    // watchdog / 面板保存仍可写 relay.want 拉起来，vmess
+    // 会延迟出现、OOM 风险同在。硬关时不打这行。
+    if (lowMemActive() && !noEgressHard() &&
+        !tunnelForcedByEnv() && tunnelRequested()) {
+        console.log('low-memory profile: tunnel module not fetched at boot ' +
+                    'to fit small memory; the core watchdog or a panel save ' +
+                    'can still signal it on later, so the vmess node may ' +
+                    'appear delayed with the same OOM risk. Set ' +
+                    'TUNNEL_ENABLE=1 in the environment to fetch it at boot, ' +
+                    'or turn the tunnel off to keep it off.');
     }
 }
 
@@ -2972,15 +2987,17 @@ async function doctor() {
         line('arch', 'fail', e.message);
     }
 
-    // 内存档：与 Python doctor 同口径打一行。
+    // 内存档：与 Python doctor 同口径（P2-4）：显式/自动
+    // 分开，cgroup 读不到就说读不到。
     const limit = cgroupMemoryLimit();
+    const [, lmExplicit] = lowMemDecision();
+    const cgroup = limit ? (limit >> 20) + ' MB' : 'unreadable';
     if (lowMemActive()) {
-        line('lowmem', 'ok', 'small-memory profile (ceiling ' +
-            (LOW_MEM_CEILING >> 20) + ' MB, cgroup ' +
-            (limit ? (limit >> 20) + ' MB' : 'unreadable, LOW_MEM set') + ')');
+        line('lowmem', 'ok', 'low-memory profile (' +
+            (lmExplicit ? 'explicit' : 'auto') + ', ceiling ' +
+            (LOW_MEM_CEILING >> 20) + ' MB, cgroup ' + cgroup + ')');
     } else {
-        line('lowmem', 'note', 'full profile (cgroup ' +
-            (limit ? (limit >> 20) + ' MB' : 'unlimited') + ')');
+        line('lowmem', 'note', 'full profile (cgroup ' + cgroup + ')');
     }
 
     // memfd：建一个、写 4 字节（createMemfd 里已经封了五项）、读回封条。

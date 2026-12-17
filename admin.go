@@ -70,10 +70,17 @@ var (
 
 const (
 	adminSessionCookie = "driftline_admin"
-	adminSessionIdle   = 30 * time.Minute
-	// Absolute session lifetime: sliding idle renewal alone let
-	// a stolen session live forever while kept warm.
-	adminSessionMaxAge = 24 * time.Hour
+	// One session lifetime for cookie, idle expiry and the
+	// absolute cap (P2-6): the cookie carried Max-Age 30d
+	// while the server dropped sessions after 30min idle /
+	// 24h absolute, so "30 天免登录" was false the next
+	// morning. All three now derive from this single value;
+	// the login form states it, including the restart caveat
+	// (sessions are in-memory, a restart ends them, and a
+	// password change drops every session at once).
+	adminSessionLifetime = 30 * 24 * time.Hour
+	adminSessionIdle     = adminSessionLifetime
+	adminSessionMaxAge   = adminSessionLifetime
 	// Whole-form saves at every field's own cap exceed 16 KiB
 	// (long tunnel token + several secrets); 32 KiB covers the
 	// legitimate form without opening a memory hole.
@@ -2422,7 +2429,8 @@ func adminCookieValue(req *requestHead) string {
 
 func adminSetCookie(id string) headerPair {
 	return headerPair{"Set-Cookie", adminSessionCookie + "=" + id +
-		"; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"}
+		"; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+		strconv.Itoa(int(adminSessionLifetime/time.Second))}
 }
 
 // adminPage is the shared shell for every page outside the
@@ -2809,7 +2817,8 @@ func (s *runtimeState) adminCSRFOK(sess *adminSession, form url.Values) bool {
 func adminLoginForm(base string) string {
 	return "<form method=\"post\" action=\"" + base + "/login\">" +
 		"<label>Password · 管理员口令</label><input type=\"password\" name=\"password\" autocomplete=\"current-password\">" +
-		"<button type=\"submit\">Sign in · 登录</button></form>"
+		"<button type=\"submit\">Sign in · 登录</button></form>" +
+		"<p class=\"note\">登录保持 30 天；服务重启或修改口令后需重新登录。</p>"
 }
 
 func adminPasswordForm(base, csrf string) string {
@@ -3819,10 +3828,15 @@ func (s *runtimeState) adminSaveEpochPlan(scope string, form url.Values, epoch *
 			// lands response-first instead of being dropped
 			// with the invalidated earlier timer or cutting
 			// the response. The executor closes the window.
-			action := s.pendingDeferredConnectorDrive()
 			gen := plan.gen
 			plan.deferred = func() { s.executeDeferredConnectorDrive(gen) }
-			plan.disrupt = action == "off" || action == "restart"
+			// The one captured classification (P2-10), same
+			// as /reach: re-deriving from the action word
+			// called a double-insurance off over an
+			// already-dead tunnel disruptive and answered
+			// the intermediate "entrance closing" page for
+			// a connector that carried nothing.
+			plan.disrupt = s.pendingDeferredConnectorDisrupt()
 		}()
 	}
 	// Snapshot node keys before the save: only a real change

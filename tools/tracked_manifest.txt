@@ -1,6 +1,6 @@
 # 入仓清单：快照必须带齐的全部文件。
 # 刷新: python3 tools/check_tracked_files.py --update
-# count: 491
+# count: 492
 .gitattributes
 .github/workflows/audit.yml
 .github/workflows/docs.yml
@@ -27,6 +27,7 @@ apocalypse_fix_test.go
 apply_heal_test.go
 batch4_test.go
 batch5_test.go
+batch6_p2_fix_test.go
 batch6_test.go
 batch7_test.go
 batch_p2_fix_test.go

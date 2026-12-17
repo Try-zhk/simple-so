@@ -1117,11 +1117,14 @@ func (s *runtimeState) recordDeferredConnectorDrive(action string) bool {
 	if !r.driveDeferred {
 		return false
 	}
+	// Classification follows the final pending action
+	// (P2-10): a disruptive off superseded by an on in the
+	// same window must not leave its intermediate-page
+	// classification stuck on the on. Only a restart that
+	// dominates (and so is not replaced) keeps its own.
 	if action == "restart" || r.drivePendingAction != "restart" {
 		r.drivePendingAction = action
-	}
-	if disrupt {
-		r.drivePendingDisrupt = true
+		r.drivePendingDisrupt = disrupt
 	}
 	return true
 }
@@ -2094,6 +2097,17 @@ func (s *runtimeState) connectorWatchdog() {
 				execute(follow)
 			}
 			return
+		case connectorActionProtoFallbackRestart:
+			// Fixed+http2 step (P2-12): pair stays
+			// published (republish first in case an
+			// environ half was mis-cleared), only the
+			// transport drops to http2 for this run.
+			// Settings keep the configured protocol;
+			// the next restart/manual press trials as
+			// configured again.
+			s.republishConfiguredFixedHost()
+			publishRelayEnv(map[string]string{"CDN_PROTOCOL": "http2"})
+			operatorWarnf("fixed tunnel did not register over the configured transport; retrying fixed over http2 for this run")
 		case connectorActionFallbackRestart:
 			r.mu.Lock()
 			r.fixedFallback = false // supervisor latch is the gate now
@@ -2201,6 +2215,16 @@ func (s *runtimeState) manualConnectorReset() {
 	r.fixedFallback = false
 	r.mu.Unlock()
 	s.republishConfiguredFixedHost()
+	// Restore the configured transport too (P2-12): the
+	// fixed+http2 / quick+http2 steps published http2 into
+	// the environ, and a console-configured quic/auto would
+	// otherwise show as trial 1's shape while the connector
+	// actually restarted over http2.
+	switch proto := strings.ToLower(strings.TrimSpace(
+		s.configuredRelayValue("CDN_PROTOCOL"))); proto {
+	case "quic", "auto", "http2":
+		publishRelayEnv(map[string]string{"CDN_PROTOCOL": proto})
+	}
 }
 
 // connectorStatusSnapshot is the panel's single status source.

@@ -144,11 +144,11 @@ func startFailureReason(plugin netPlugin) string {
 }
 
 type netManager struct {
-	s       *runtimeState
-	plugin  netPlugin
-	running bool
-	runID   int
-	lastGen string
+	s           *runtimeState
+	plugin      netPlugin
+	running     bool
+	runID       int
+	lastWantKey string // relayWantKey of last applied signal
 	// needsStop: a start succeeded and no stop has run since.
 	// A connector that dies on its own leaves stdio redirected
 	// into its capture pipe (fd 1/2, drain goroutine, saved
@@ -252,6 +252,31 @@ func parseRelayWant(body string) (action, gen string) {
 		gen = fields[1]
 	}
 	return action, gen
+}
+
+// relayWantKey is the thin watcher's dedupe key (P2-13):
+// content plus mtime, classic-watcher parity. Gen alone
+// made a gen-less relay.want (legacy/manual writer, bare
+// "on"/"off") invisible forever -- gen "" equalled the
+// initial lastGen, so even an on->off flip never applied,
+// and a gen-less off written during the low-memory stagger
+// did not veto the boot on. Content catches the flip,
+// mtime catches a same-action rewrite; an unchanged file
+// keeps its key, so a stale file at boot stays stale.
+func relayWantKey(path string) (action, key string) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	action, _ = parseRelayWant(string(body))
+	if action == "" {
+		return "", ""
+	}
+	key = strings.TrimSpace(string(body))
+	if st, err := os.Stat(path); err == nil {
+		key += "|" + strconv.FormatInt(st.ModTime().UnixNano(), 10)
+	}
+	return action, key
 }
 
 // manifestDigest returns the sha256 recorded for name in an assets.json
@@ -1953,10 +1978,7 @@ func (s *runtimeState) netPluginManager(stopCh <-chan struct{}) {
 	s.mu.RLock()
 	disabled := s.disableArgo
 	s.mu.RUnlock()
-	bootWantGen := ""
-	if body, err := os.ReadFile(s.relayWantPath()); err == nil {
-		_, bootWantGen = parseRelayWant(string(body))
-	}
+	_, bootWantKey := relayWantKey(s.relayWantPath())
 	if s.connectorInitialStart() {
 		_ = disabled
 		// Low-memory stagger: the core's boot burst (config, certs,
@@ -1998,13 +2020,12 @@ func (s *runtimeState) netPluginManager(stopCh <-chan struct{}) {
 			if already || s.reachStopped() || !s.connectorInitialStart() {
 				return
 			}
-			if body, err := os.ReadFile(s.relayWantPath()); err == nil {
-				// Only an off written after boot counts;
-				// a stale off file from a previous run
-				// does not veto the boot decision.
-				if action, gen := parseRelayWant(string(body)); action == "off" && gen != bootWantGen {
-					return
-				}
+			// Only an off written after boot counts;
+			// a stale off file from a previous run
+			// does not veto the boot decision. The key
+			// (not gen alone, P2-13) is what changes.
+			if action, key := relayWantKey(s.relayWantPath()); action == "off" && key != bootWantKey {
+				return
 			}
 			m.apply("on")
 		}()
@@ -2015,9 +2036,7 @@ func (s *runtimeState) netPluginManager(stopCh <-chan struct{}) {
 	// only changes after boot are acted on, a stale file does not flip
 	// the initial state (same rule as the classic launcher watcher).
 	path := s.relayWantPath()
-	if body, err := os.ReadFile(path); err == nil {
-		_, m.lastGen = parseRelayWant(string(body))
-	}
+	_, m.lastWantKey = relayWantKey(path)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -2039,15 +2058,11 @@ func (s *runtimeState) netPluginManager(stopCh <-chan struct{}) {
 				return
 			default:
 			}
-			body, err := os.ReadFile(path)
-			if err != nil {
+			action, key := relayWantKey(path)
+			if action == "" || key == m.lastWantKey {
 				continue
 			}
-			action, gen := parseRelayWant(string(body))
-			if action == "" || gen == m.lastGen {
-				continue
-			}
-			m.lastGen = gen
+			m.lastWantKey = key
 			// Begin in file order (intentSeq assigned
 			// here), long work async: a download must
 			// not block reading the off that pre-empts

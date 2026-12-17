@@ -731,18 +731,41 @@ def apply_low_mem():
     # 自动档不写 environ：写成 LOW_MEM=1 会被核心误读成操作员
     # 显式选择（单写者口径与 thin 一致）；核心与隧道模块各自
     # 按同一 cgroup 定档。
-    # 不报具体档位数字：堆比例/连接数随限额分档，写死一档
-    # 在更小限额上就是撒谎；实际值看核心 diag。
-    print("low-memory profile: small-memory target", flush=True)
+    # 日志口径（P2-4）：显式开档与 cgroup 自动档分开说，
+    # 显式开在大机器上不冒充"小内存机器"；不报具体堆比例/
+    # 连接数（随限额分档，写死一档在更小限额上就是撒谎，
+    # 实际值看核心 diag）。
+    limit = _cgroup_memory_limit()
+    cgroup = ("%d MB" % (limit >> 20)) if limit else "unreadable"
+    if explicit:
+        print("low-memory profile: explicitly enabled "
+              "(cgroup %s)" % cgroup, flush=True)
+    else:
+        print("low-memory profile: auto (cgroup %s, "
+              "ceiling %d MB)" % (cgroup, LOW_MEM_CEILING >> 20),
+              flush=True)
     return True
 
 
 def note_low_mem_tunnel_skip():
-    """lowmem 跳过隧道时说清后果，免得 vmess 入口消失得无声无息。"""
-    if low_mem_active() and no_egress() and tunnel_requested():
-        print("low-memory profile: tunnel module skipped to fit the small-memory budget; "
-              "the vmess node will not appear. Set TUNNEL_ENABLE=1 in "
-              "the environment to force it (OOM risk on small-memory machines).",
+    """lowmem 不在启动时拉隧道模块时说清后果（P2-4 日志口径）。
+
+    这只是启动时不拉，不是永久关：核心 watchdog 的 off
+    heal / 面板保存仍可写 relay.want 把连接器信号拉起来
+    （watcher 只拦硬关），vmess 节点会延迟出现、OOM 风险
+    同在。旧日志说"vmess node will not appear"是假话。
+    硬关（OFFLINE/DISABLE_ARGO/PYKIT_NO_EGRESS）时不打这行，
+    那是真关、与低内存无关。
+    """
+    if (low_mem_active() and not _no_egress_hard()
+            and not tunnel_allowed_under_low_mem()
+            and tunnel_requested()):
+        print("low-memory profile: tunnel module not fetched at boot "
+              "to fit small memory; the core watchdog or a panel save "
+              "can still signal it on later, so the vmess node may "
+              "appear delayed with the same OOM risk. Set "
+              "TUNNEL_ENABLE=1 in the environment to fetch it at boot, "
+              "or turn the tunnel off to keep it off.",
               flush=True)
 
 
@@ -3645,15 +3668,17 @@ def doctor():
         doctor_arch = None
         line("arch", "fail", str(exc))
 
-    # 内存档：低内存专用档会关掉隧道模块下载、并让核心按 0.34 的堆比例定标。
+    # 内存档（P2-4 口径）：显式/自动分开，cgroup 读不到就说
+    # 读不到，不冒充 LOW_MEM 已设、也不冒充 unlimited。
     limit = _cgroup_memory_limit()
+    _lm_value, lm_explicit = _low_mem_decision()
+    cgroup = ("%d MB" % (limit >> 20)) if limit else "unreadable"
     if low_mem_active():
-        line("lowmem", "ok", "small-memory profile (ceiling %d MB, cgroup %s)"
-             % (LOW_MEM_CEILING >> 20,
-                ("%d MB" % (limit >> 20)) if limit else "unreadable, LOW_MEM set"))
+        line("lowmem", "ok", "low-memory profile (%s, ceiling %d MB, cgroup %s)"
+             % ("explicit" if lm_explicit else "auto",
+                LOW_MEM_CEILING >> 20, cgroup))
     else:
-        line("lowmem", "note", "full profile (cgroup %s)"
-             % (("%d MB" % (limit >> 20)) if limit else "unlimited"))
+        line("lowmem", "note", "full profile (cgroup %s)" % cgroup)
 
     # memfd：建一个、写 4 字节、封五项、读回封条。
     try:

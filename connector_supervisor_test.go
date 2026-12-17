@@ -10,7 +10,8 @@ var supT0 = time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
 
 func warming() connectorObserved { return connectorObserved{Reason: "warming"} }
 
-// Fixed pair unregistered at 90s -> trial 2 quick+http2, once.
+// Fixed+quic unregistered at 90s -> trial 2 fixed+http2
+// (P2-12, pair kept), then trial 3 quick+http2, then probe.
 func TestSupervisorFixedFallsBackAt90s(t *testing.T) {
 	var sup connectorSupervisor
 	d := connectorDesired{Want: true, Pair: true, Proto: "quic", ConfigKey: "a"}
@@ -20,27 +21,35 @@ func TestSupervisorFixedFallsBackAt90s(t *testing.T) {
 	if a := sup.reconcile(supT0.Add(89*time.Second), d, warming()); a != connectorActionNone {
 		t.Fatalf("89s action=%v want none", a)
 	}
-	if a := sup.reconcile(supT0.Add(90*time.Second), d, warming()); a != connectorActionFallbackRestart {
-		t.Fatalf("90s action=%v want fallback restart", a)
+	if a := sup.reconcile(supT0.Add(90*time.Second), d, warming()); a != connectorActionProtoFallbackRestart {
+		t.Fatalf("90s action=%v want proto fallback restart", a)
 	}
 	st := sup.snapshot()
-	if st.Trial != 2 || st.Mode != "quick" || st.Proto != "http2" || !st.FellBack {
-		t.Fatalf("status=%+v want trial2 quick/http2 fellBack", st)
+	if st.Trial != 2 || st.Mode != "fixed" || st.Proto != "http2" || st.FellBack || !st.ProtoFellBack {
+		t.Fatalf("status=%+v want trial2 fixed/http2 protoFellBack", st)
 	}
 	// Self-published http2 read back as desired must not reset.
 	d.Proto = "http2"
 	if a := sup.reconcile(supT0.Add(100*time.Second), d, warming()); a != connectorActionNone {
 		t.Fatalf("trial2 early action=%v want none", a)
 	}
-	// Trial 2 unregistered at its own 90s -> probe, once.
-	if a := sup.reconcile(supT0.Add(180*time.Second), d, warming()); a != connectorActionProbe {
-		t.Fatalf("trial2 90s action=%v want probe", a)
+	// Trial 2 unregistered at its own 90s -> quick fallback.
+	if a := sup.reconcile(supT0.Add(180*time.Second), d, warming()); a != connectorActionFallbackRestart {
+		t.Fatalf("trial2 90s action=%v want fallback restart", a)
 	}
-	if a := sup.recordProbe(supT0.Add(180*time.Second), 1); a != connectorActionRestart {
+	st = sup.snapshot()
+	if st.Trial != 3 || st.Mode != "quick" || st.Proto != "http2" || !st.FellBack {
+		t.Fatalf("status=%+v want trial3 quick/http2 fellBack", st)
+	}
+	// Trial 3 unregistered at its own 90s -> probe, once.
+	if a := sup.reconcile(supT0.Add(270*time.Second), d, warming()); a != connectorActionProbe {
+		t.Fatalf("trial3 90s action=%v want probe", a)
+	}
+	if a := sup.recordProbe(supT0.Add(270*time.Second), 1); a != connectorActionRestart {
 		t.Fatalf("probe ok follow=%v want restart", a)
 	}
 	// No second probe in this episode.
-	later := supT0.Add(180*time.Second + 3*time.Minute)
+	later := supT0.Add(270*time.Second + 3*time.Minute)
 	if a := sup.reconcile(later, d, warming()); a == connectorActionProbe {
 		t.Fatal("second probe in same episode")
 	}

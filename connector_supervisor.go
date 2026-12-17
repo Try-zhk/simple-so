@@ -12,11 +12,15 @@ package main
 //   - one desired snapshot (want / pair / proto), versioned by
 //     fingerprint: any config change starts a fresh episode;
 //   - one status snapshot the panel renders verbatim;
-//   - one written-down ladder: trial 1 as configured, 90s
-//     unregistered -> trial 2 quick+http2 (fixed pair or
-//     quic/auto only), trial 2 unregistered -> one 7844 probe,
-//     then backoff 2/5/15/30m. ~3min to three nodes or a named
-//     failure, never silent warming forever;
+//   - one written-down ladder, one variable at a time
+//     (P2-12): trial 1 as configured; fixed+quic/auto 90s
+//     unregistered -> fixed+http2 (pair kept: a UDP-only
+//     failure must not cost the fixed domain), then
+//     quick+http2; fixed+http2 and quick+quic/auto go
+//     straight to quick+http2; final trial unregistered ->
+//     one 7844 probe, then backoff 2/5/15/30m. ~3-4.5min to
+//     three nodes or a named failure, never silent warming
+//     forever;
 //   - the 7844 probe runs once per failure episode, only on
 //     the failure transition, never periodically and never on
 //     the success path.
@@ -93,18 +97,19 @@ type connectorObserved struct {
 
 // connectorStatus is the single status source for the panel.
 type connectorStatus struct {
-	Phase       connectorPhase
-	Mode        string // fixed | quick | ""
-	Proto       string
-	Host        string
-	Trial       int
-	Since       time.Time
-	NextRetryAt time.Time
-	Reason      string // LINK_FAIL word or supervisor verdict
-	Detail      string // classified death-reason code
-	Probe7844   string // "" untested | ok | blocked | unknown
-	FellBack    bool   // trial 2 quick+http2 in effect
-	Version     uint64
+	Phase         connectorPhase
+	Mode          string // fixed | quick | ""
+	Proto         string
+	Host          string
+	Trial         int
+	Since         time.Time
+	NextRetryAt   time.Time
+	Reason        string // LINK_FAIL word or supervisor verdict
+	Detail        string // classified death-reason code
+	Probe7844     string // "" untested | ok | blocked | unknown
+	FellBack      bool   // quick+http2 fallback in effect (pair dropped)
+	ProtoFellBack bool   // fixed+http2 step in effect (pair kept)
+	Version       uint64
 }
 
 type connectorAction int
@@ -116,8 +121,11 @@ const (
 	// Signal "restart" as-is.
 	connectorActionRestart
 	// Clear pair from environ + force http2 (maybeFixedFallback),
-	// then signal "restart": trial 2.
+	// then signal "restart": the quick+http2 trial.
 	connectorActionFallbackRestart
+	// Force http2 only, pair stays published, then signal
+	// "restart": the fixed+http2 trial (P2-12).
+	connectorActionProtoFallbackRestart
 	// Run the one 7844 probe, then recordProbe decides.
 	connectorActionProbe
 )
@@ -128,13 +136,19 @@ type connectorSupervisor struct {
 	version     uint64
 	status      connectorStatus
 
-	trialSince   time.Time
-	attempt      int
-	nextTry      time.Time
-	stableSince  time.Time
-	prevReason   string
-	fallbackDone bool
-	probeDone    bool
+	trialSince        time.Time
+	attempt           int
+	nextTry           time.Time
+	stableSince       time.Time
+	prevReason        string
+	fallbackDone      bool
+	protoFallbackDone bool
+	// pendingStep is the ladder step whose signal the
+	// adapter is executing right now; actionFailed rolls
+	// exactly that step back. Cleared on the next reconcile
+	// (a landed signal needs no rollback).
+	pendingStep connectorAction
+	probeDone   bool
 	// pendingRestartAfterProbe: the restart the probe gates.
 	pendingRestart bool
 }
@@ -148,7 +162,8 @@ func (sup *connectorSupervisor) snapshot() connectorStatus {
 	// The last desired shape is what the fresh episode will
 	// trial first, so carry it over.
 	if st.Mode == "" && sup.version > 0 {
-		st.Mode, st.Proto = trialShape(sup.lastDesired, sup.fallbackDone)
+		st.Mode, st.Proto = trialShape(sup.lastDesired,
+			sup.fallbackDone, sup.protoFallbackDone)
 	}
 	return st
 }
@@ -170,6 +185,8 @@ func (sup *connectorSupervisor) resetEpisode(now time.Time) {
 	sup.stableSince = time.Time{}
 	sup.prevReason = ""
 	sup.fallbackDone = false
+	sup.protoFallbackDone = false
+	sup.pendingStep = connectorActionNone
 	sup.probeDone = false
 	sup.pendingRestart = false
 	sup.status = connectorStatus{Phase: connectorStarting, Trial: 1, Since: now}
@@ -189,10 +206,27 @@ func (sup *connectorSupervisor) backoff() time.Duration {
 	return connectorRetryBackoff[i]
 }
 
-// needsFallbackTrial reports whether trial 2 differs from
-// trial 1 at all: a fixed pair can drop to quick, a
-// quic/auto transport can drop to http2. Quick+http2 already
-// is trial 2's shape, so it goes straight to probe+backoff.
+// needsProtoTrial reports whether the fixed+http2 step
+// (P2-12) differs from trial 1: only a fixed pair on a
+// quic/auto transport has a proto-only step to take before
+// the pair itself is dropped. Quick+quic/auto has no pair
+// to preserve, so its proto drop is the fallback trial.
+func needsProtoTrial(d connectorDesired) bool {
+	if !d.Pair {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(d.Proto)) {
+	case "quic", "auto":
+		return true
+	}
+	return false
+}
+
+// needsFallbackTrial reports whether the quick+http2 trial
+// differs from trial 1 at all: a fixed pair can drop to
+// quick, a quic/auto transport can drop to http2.
+// Quick+http2 already is that shape, so it goes straight
+// to probe+backoff.
 func needsFallbackTrial(d connectorDesired) bool {
 	if d.Pair {
 		return true
@@ -204,7 +238,7 @@ func needsFallbackTrial(d connectorDesired) bool {
 	return false
 }
 
-func trialShape(d connectorDesired, fellBack bool) (mode, proto string) {
+func trialShape(d connectorDesired, fellBack, protoFellBack bool) (mode, proto string) {
 	proto = strings.ToLower(strings.TrimSpace(d.Proto))
 	if proto == "" {
 		proto = "http2"
@@ -212,6 +246,9 @@ func trialShape(d connectorDesired, fellBack bool) (mode, proto string) {
 	mode = "quick"
 	if d.Pair {
 		mode = "fixed"
+	}
+	if protoFellBack {
+		proto = "http2"
 	}
 	if fellBack {
 		mode, proto = "quick", "http2"
@@ -225,12 +262,17 @@ func trialShape(d connectorDesired, fellBack bool) (mode, proto string) {
 // actionFailed so the ladder is not consumed by a signal
 // that never landed.
 func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs connectorObserved) connectorAction {
+	// A new tick means the previous action's signal landed
+	// (failure is reported synchronously via actionFailed
+	// before the next tick): no step left to roll back.
+	sup.pendingStep = connectorActionNone
 	if fp := d.fingerprint(); fp != sup.desiredFP {
 		// Trial 2 forces http2 into the environ, which the
 		// adapter then reads back as desired proto: that
 		// self-published change must not reset the episode
 		// it belongs to.
-		protoOnly := sup.fallbackDone &&
+		protoOnly := (sup.fallbackDone || sup.protoFallbackDone) &&
+			strings.ToLower(strings.TrimSpace(d.Proto)) == "http2" &&
 			d.Want == sup.lastDesired.Want &&
 			d.HardOff == sup.lastDesired.HardOff &&
 			d.Pair == sup.lastDesired.Pair &&
@@ -262,9 +304,10 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 		sup.status.Reason = reason
 		return connectorActionNone
 	}
-	mode, proto := trialShape(d, sup.fallbackDone)
+	mode, proto := trialShape(d, sup.fallbackDone, sup.protoFallbackDone)
 	sup.status.Mode, sup.status.Proto = mode, proto
 	sup.status.FellBack = sup.fallbackDone
+	sup.status.ProtoFellBack = sup.protoFallbackDone && !sup.fallbackDone
 
 	// Live: registered host confirmed. Warming over a live
 	// temporary name is registration evidence, same as "".
@@ -353,6 +396,9 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 		if now.Before(sup.nextTry) {
 			return connectorActionNone
 		}
+		if !sup.protoFallbackDone && needsProtoTrial(d) {
+			return sup.startProtoFallbackTrial(now)
+		}
 		if !sup.fallbackDone && needsFallbackTrial(d) {
 			return sup.startFallbackTrial(now)
 		}
@@ -374,7 +420,11 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 		now.Before(sup.nextTry) {
 		return connectorActionNone
 	}
-	// 90s unregistered.
+	// 90s unregistered: proto step first (pair kept), then
+	// the pair drop, then probe.
+	if !sup.protoFallbackDone && needsProtoTrial(d) {
+		return sup.startProtoFallbackTrial(now)
+	}
 	if !sup.fallbackDone && needsFallbackTrial(d) {
 		return sup.startFallbackTrial(now)
 	}
@@ -385,15 +435,35 @@ func (sup *connectorSupervisor) reconcile(now time.Time, d connectorDesired, obs
 	return sup.scheduleRestart(now, 0)
 }
 
+// startProtoFallbackTrial is the fixed+http2 step: same
+// pair, transport dropped to http2, its own full 90s.
+func (sup *connectorSupervisor) startProtoFallbackTrial(now time.Time) connectorAction {
+	sup.protoFallbackDone = true
+	sup.pendingStep = connectorActionProtoFallbackRestart
+	sup.status.Trial = 2
+	sup.status.ProtoFellBack = true
+	sup.status.Mode, sup.status.Proto = "fixed", "http2"
+	sup.status.Since = now
+	sup.trialSince = now
+	sup.nextTry = time.Time{}
+	return connectorActionProtoFallbackRestart
+}
+
 func (sup *connectorSupervisor) startFallbackTrial(now time.Time) connectorAction {
 	sup.fallbackDone = true
+	sup.pendingStep = connectorActionFallbackRestart
+	// Trial 3 when the fixed+http2 step ran first, else 2.
 	sup.status.Trial = 2
+	if sup.protoFallbackDone {
+		sup.status.Trial = 3
+	}
 	sup.status.FellBack = true
+	sup.status.ProtoFellBack = false
 	sup.status.Mode, sup.status.Proto = "quick", "http2"
 	sup.status.Since = now
 	sup.trialSince = now
-	// Trial 2 gets its own full 90s before probe/backoff;
-	// nextTry only gates the restart after that.
+	// The fallback trial gets its own full 90s before
+	// probe/backoff; nextTry only gates the restart after.
 	sup.nextTry = time.Time{}
 	return connectorActionFallbackRestart
 }
@@ -442,6 +512,26 @@ func (sup *connectorSupervisor) recordProbe(now time.Time, result int) connector
 // signal write never landed: retry in a minute, do not
 // consume the backoff rung or the trial.
 func (sup *connectorSupervisor) actionFailed(now time.Time) {
+	// A ladder step whose signal never landed is not
+	// consumed: roll its latch back so the retry re-issues
+	// the same step instead of skipping to the next rung
+	// (fixed+http2 skipped straight to quick, or quick
+	// skipped straight to probe).
+	switch sup.pendingStep {
+	case connectorActionProtoFallbackRestart:
+		sup.protoFallbackDone = false
+		sup.status.ProtoFellBack = false
+		sup.status.Trial = 1
+	case connectorActionFallbackRestart:
+		sup.fallbackDone = false
+		sup.status.FellBack = false
+		sup.status.Trial = 1
+		if sup.protoFallbackDone {
+			sup.status.Trial = 2
+			sup.status.ProtoFellBack = true
+		}
+	}
+	sup.pendingStep = connectorActionNone
 	if sup.attempt > 0 {
 		sup.attempt--
 	}
@@ -524,6 +614,8 @@ func (st connectorStatus) panelText(now time.Time) string {
 		s := fmt.Sprintf("隧道连接器：已连通（%s/%s）", st.Mode, st.Proto)
 		if st.FellBack {
 			s += "；固定未注册，已降级临时隧道（settings 里的固定对保留，下次重启先试固定）"
+		} else if st.ProtoFellBack {
+			s += "；固定保留，quic 未注册已改 http2 连通"
 		}
 		return s
 	case connectorStarting:
@@ -546,6 +638,8 @@ func (st connectorStatus) panelText(now time.Time) string {
 			trial, shape, waited, int(connectorRegisterTimeout.Seconds()))
 		if st.FellBack {
 			s += "；已降级临时+http2"
+		} else if st.ProtoFellBack {
+			s += "；固定保留，改 http2 重试"
 		}
 		if d := connectorDetailCN(st.Detail); d != "" {
 			s += "；最近错误：" + d
