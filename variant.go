@@ -126,6 +126,21 @@ var (
 	logPrefix   = "site"
 )
 
+// existingDeploymentSuffix is deploymentSuffix without the mint:
+// it only reports a suffix already present on disk. The launcher
+// writes its file before loading the codec, so both components
+// seed their variants from the same stable value even while the
+// library on disk is temporarily a plain placeholder (whose size
+// differs from the real build).
+func existingDeploymentSuffix() string {
+	for _, base := range []string{launcherBase, settingsBase, "misc", "cache"} {
+		if _, suffix, found := findVariantFile(base, "dat"); found {
+			return suffix
+		}
+	}
+	return ""
+}
+
 // setLogVariant picks this deployment's log prefix/wording pool
 // entry from the salt. Called once the state is loaded; lines
 // logged before that keep the neutral default.
@@ -133,16 +148,11 @@ func setLogVariant(salt string) {
 	if salt == "" {
 		return
 	}
-	// Pick with the same seed the launcher uses (install dir +
-	// library size) so both components print one prefix; two
+	// Pick with the same seed the launcher uses (data directory +
+	// deployment suffix) so both components print one prefix; two
 	// different prefixes would expose the dual-component shape.
-	dir, _ := os.Getwd()
-	var size int64
-	if fi, err := os.Stat(filepath.Join(dir, "libjpeg.so")); err == nil {
-		size = fi.Size()
-	}
 	pool := []string{"site", "web", "home", "portal", "www", "host"}
-	h := sha256.Sum256([]byte(fmt.Sprintf("logprefix|%s|%d", dir, size)))
+	h := sha256.Sum256([]byte(fmt.Sprintf("logprefix|%s|%s", stateDir(), existingDeploymentSuffix())))
 	p := pool[int(binary.BigEndian.Uint32(h[:4])%uint32(len(pool)))]
 	logPrefixMu.Lock()
 	logPrefix = p

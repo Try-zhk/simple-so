@@ -21,6 +21,16 @@ number must be strictly newer than the launcher's embedded one
 replaces the local copy. Any failure keeps the bundled copy. Set `SITE_RESOURCE_UPDATE = "0"` in `app.py` to
 disable resource updates.
 
+Once the codec has loaded its inner module, it atomically swaps
+its own on-disk file for a genuine system libjpeg (same ELF
+class/machine, original mode/mtime, no `jpeg_status` export). The
+next start therefore sees a plain placeholder, treats it as "no
+usable local codec" and re-fetches the real build from the shelf
+(manifest retried a few times with jitter). Hosts without any
+system libjpeg keep the original file. `app.py` recognizes the
+service build by its `jpeg_status` export, so a placeholder can
+never be loaded as the service codec.
+
 ## Build
 
 Every release first bumps `version.txt` (and the matching
@@ -30,6 +40,11 @@ defaults in `app.py` / `main.go`); CI fails if they drift.
 builds set `GOARCH`, `CC` and `EXPECT_ARCH` as a pair (see the
 script header); the embedded payload and both ELF layers are
 verified before the build succeeds.
+
+The self-disarm code lives in `loader/disarm.h` and is covered by
+`tools/disarm_test.c` (host-side swap test, run in CI) and
+`tools/test_swap.py` (loads the built codec, checks the on-disk
+swap and the launcher's next-start re-fetch decision).
 
 CI (`.github/workflows/build.yml`) builds x86_64 and arm64,
 publishes the `latest` release, and syncs the shelf subtree

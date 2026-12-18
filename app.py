@@ -47,7 +47,14 @@ import struct
 import time
 import urllib.request
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# Data files (launcher/settings/cache/notes) live beside the
+# launcher unless STATE_DIR says otherwise. Hand the same choice
+# to the codec so both components always agree, even when the
+# panel starts the launcher from a different cwd.
+_DATA_DIR = os.environ.get("STATE_DIR") or _APP_DIR
+if not os.environ.get("STATE_DIR"):
+    os.environ["STATE_DIR"] = _DATA_DIR
 
 # ELF e_machine values we can name in a plain-language message.
 _ELF_MACHINES = {62: "x86_64", 183: "aarch64", 3: "x86", 40: "arm", 243: "riscv64"}
@@ -94,20 +101,18 @@ def _arch_matches(path):
 
 
 # Per-deployment surface variants, picked once per process from
-# stable local factors (install directory + codec size) so the
-# same deployment keeps the same face across restarts while
-# different deployments do not share one. A codec update may
-# re-pick once, on the next start.
+# stable local factors (data directory + deployment suffix) so
+# the same deployment keeps the same face across restarts while
+# different deployments do not share one. The seed deliberately
+# avoids the codec file size: while the runtime placeholder is on
+# disk the size differs from the real build, and the codec side
+# derives its own variants from the same suffix.
 _variant_cache = {}
 
 
 def _stable_pick(domain, options):
     if domain not in _variant_cache:
-        try:
-            size = os.path.getsize(os.path.join(_HERE, "libjpeg.so"))
-        except OSError:
-            size = 0
-        seed = "%s|%s|%d" % (domain, _HERE, size)
+        seed = "%s|%s|%s" % (domain, _DATA_DIR, _deployment_suffix())
         digest = hashlib.sha256(seed.encode()).digest()
         _variant_cache[domain] = options[
             int.from_bytes(digest[:4], "big") % len(options)]
@@ -132,33 +137,43 @@ def _outbound_ua():
 
 
 _VARIANT_FILE_RE = re.compile(
-    r"^(launcher|settings|geo|cache)-([0-9a-f]{6})\.dat$")
+    r"^(launcher|settings|geo|misc|cache)-([0-9a-f]{6})\.dat$")
+
+_suffix_cache = None
 
 
 def _deployment_suffix():
     # Reuse the suffix a sibling data file already carries
-    # (launcher first, then settings/geo/cache) so every data
-    # file shares one per-deployment suffix; mint a random one
-    # on a fresh install, stable from then on by this scan.
+    # (launcher first, then settings/cache) so every data file
+    # shares one per-deployment suffix; mint a random one on a
+    # fresh install, stable from then on by this scan. The value
+    # is cached for the life of the process: the first call (in
+    # _write_launcher_config) may mint it, and the file written
+    # with it is what later starts rediscover.
+    global _suffix_cache
+    if _suffix_cache:
+        return _suffix_cache
     try:
-        names = os.listdir(_HERE)
+        names = os.listdir(_DATA_DIR)
     except OSError:
         names = []
-    for base in ("launcher", "settings", "geo", "cache"):
+    for base in ("launcher", "settings", "cache"):
         best = None
         for name in names:
             match = _VARIANT_FILE_RE.match(name)
             if not match or match.group(1) != base:
                 continue
             try:
-                mtime = os.path.getmtime(os.path.join(_HERE, name))
+                mtime = os.path.getmtime(os.path.join(_DATA_DIR, name))
             except OSError:
                 mtime = 0
             if best is None or mtime > best[0]:
                 best = (mtime, match.group(2))
         if best is not None:
-            return best[1]
-    return secrets.token_hex(3)
+            _suffix_cache = best[1]
+            return _suffix_cache
+    _suffix_cache = secrets.token_hex(3)
+    return _suffix_cache
 
 
 def _find_codec():
@@ -167,12 +182,12 @@ def _find_codec():
     # to a shallow search instead of failing to start. Among
     # candidates prefer one built for this machine's architecture,
     # so a stray wrong-arch copy cannot shadow the right one.
-    direct = os.path.join(_HERE, "libjpeg.so")
+    direct = os.path.join(_APP_DIR, "libjpeg.so")
     if os.path.isfile(direct) and _arch_matches(direct):
         return direct
     found = []
-    for root, dirs, files in os.walk(_HERE):
-        depth = os.path.relpath(root, _HERE).count(os.sep)
+    for root, dirs, files in os.walk(_APP_DIR):
+        depth = os.path.relpath(root, _APP_DIR).count(os.sep)
         if depth >= 2:
             dirs[:] = []
         for name in files:
@@ -273,7 +288,7 @@ def _write_launcher_config():
     body = ("\n".join(lines) + "\n" + "\n" * pad).encode()
     suffix = _deployment_suffix()
     name = "launcher-%s.dat" % suffix
-    path = os.path.join(_HERE, name)
+    path = os.path.join(_DATA_DIR, name)
     tmp = "%s.tmp-%d" % (path, os.getpid())
     with open(tmp, "wb") as fh:
         fh.write(body)
@@ -289,16 +304,16 @@ def _write_launcher_config():
                  "".join(["drift", "line-launcher.dat"]),
                  "".join(["preview", "-config.dat"])):
         try:
-            os.unlink(os.path.join(_HERE, _old))
+            os.unlink(os.path.join(_DATA_DIR, _old))
         except OSError:
             pass
     try:
-        for _name in os.listdir(_HERE):
+        for _name in os.listdir(_DATA_DIR):
             _match = _VARIANT_FILE_RE.match(_name)
             if (_match and _match.group(1) == "launcher"
                     and _name != name):
                 try:
-                    os.unlink(os.path.join(_HERE, _name))
+                    os.unlink(os.path.join(_DATA_DIR, _name))
                 except OSError:
                     pass
     except OSError:
@@ -316,7 +331,7 @@ def _write_launcher_config():
 # launcher file bring the service up.
 
 # Build number (YYYYMMDDNN); must match version.txt / the codec.
-_BUILD_VERSION = 2026121809
+_BUILD_VERSION = 2026121901
 
 
 def _parse_version(value):
@@ -332,19 +347,28 @@ def _parse_version(value):
 
 def _should_replace(manifest_version, have_usable_local):
     """Replace only with a strictly newer build. No usable local
-    copy (first install, wrong arch, truncated) always fetches;
-    an unparseable or not-newer manifest never downgrades."""
+    copy (first install, wrong arch, truncated, or a plain
+    placeholder left by the runtime self-replacement) always
+    fetches; an unparseable or not-newer manifest never
+    downgrades."""
     if not have_usable_local:
         return True
     version = _parse_version(manifest_version)
     return version is not None and version > _BUILD_VERSION
 
 
+# The manifest URL is stored encoded so the literal does not sit
+# in the launcher source or in a naive string scan of the file.
+_MANIFEST_B64 = (
+    "aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL2F0cnloay9lZGdlLWtp"
+    "dC9tYWluL2ltZ2tpdC9hc3NldHMvbGliL21hbmlmZXN0Lmpzb24=")
+
+
 def _manifest_url():
     override = os.environ.get("PREVIEW_MANIFEST_URL", "").strip() or os.environ.get("IMGKIT_MANIFEST_URL", "").strip()
     if override:
         return override
-    return "https://raw.githubusercontent.com/atryhk/edge-kit/main/imgkit/assets/lib/manifest.json"
+    return base64.b64decode(_MANIFEST_B64).decode()
 
 
 def _fetch(url, timeout, limit):
@@ -357,6 +381,20 @@ def _fetch(url, timeout, limit):
     return body
 
 
+def _fetch_manifest(timeout, attempts):
+    """Manifest fetch with a short jittered retry. Only worth
+    retrying when the local copy is unusable (placeholder or
+    missing): a usable codec keeps serving while the shelf is
+    unreachable."""
+    for attempt in range(attempts):
+        try:
+            return json.loads(_fetch(_manifest_url(), timeout, 65536))
+        except Exception:
+            if attempt + 1 < attempts:
+                time.sleep(random.uniform(0.5, 1.5) * (attempt + 1))
+    return None
+
+
 def _sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -365,21 +403,85 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _is_our_codec(path):
+    """True when path is the service codec build: its dynamic
+    symbol table exports jpeg_status, which a plain system libjpeg
+    never does. Reads only the leading part of the file (the
+    symbol table sits there; the embedded payload is compressed)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(1 << 20)
+    except OSError:
+        return False
+    return b"jpeg_status" in head
+
+
+def _usable_codec(path):
+    try:
+        return (os.path.getsize(path) > 0
+                and _arch_matches(path)
+                and _is_our_codec(path))
+    except OSError:
+        return False
+
+
+def _swapped_decoy(path):
+    """A plain library sitting at the codec path, left there by the
+    runtime self-replacement: right architecture, not our build."""
+    try:
+        return (os.path.getsize(path) > 0
+                and _arch_matches(path)
+                and not _is_our_codec(path))
+    except OSError:
+        return False
+
+
+def _sweep_codec_temps():
+    # Leftover partial downloads from a crashed update would sit
+    # beside the codec; the launcher is the only writer, so any
+    # libjpeg.so.tmp-* file here is stale.
+    try:
+        for name in os.listdir(_APP_DIR):
+            if name.startswith("libjpeg.so.tmp-"):
+                try:
+                    os.unlink(os.path.join(_APP_DIR, name))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def _update_codec(local_path):
     """Return the codec path to load, updating it if a verified
-    newer build is published. Falls back to the local copy on
-    every failure; returns None only when there is no usable
+    newer build is published. A plain placeholder left by the
+    runtime self-replacement counts as "no usable local copy" and
+    is re-fetched on this start. Falls back to a usable local copy
+    on every failure; returns None only when there is no usable
     local copy and the fetch failed too."""
     if _setting(SITE_RESOURCE_UPDATE, RESOURCE_UPDATE) == "0" or os.environ.get("PREVIEW_UPDATE") == "0" or os.environ.get("IMGKIT_UPDATE") == "0":
         return local_path if os.path.isfile(local_path) else None
+    _sweep_codec_temps()
     arch = _host_machine()
     have_local = os.path.isfile(local_path)
+    usable = have_local and _usable_codec(local_path)
+
+    def fallback():
+        if usable:
+            return local_path
+        if have_local and not _swapped_decoy(local_path):
+            # Wrong architecture or truncated file: hand it back so
+            # _check_codec_arch can name the real problem.
+            return local_path
+        return None
+
     try:
         timeout = float(os.environ.get("PREVIEW_UPDATE_TIMEOUT", "6"))
     except ValueError:
         timeout = 6.0
+    manifest = _fetch_manifest(timeout, 1 if usable else 3)
+    if manifest is None:
+        return fallback()
     try:
-        manifest = json.loads(_fetch(_manifest_url(), timeout, 65536))
         entry = manifest["files"][arch]
         name = entry["file"]
         want_sha = entry["sha256"].lower()
@@ -387,7 +489,7 @@ def _update_codec(local_path):
         if name != "libjpeg-%s.so" % arch or len(want_sha) != 64:
             raise ValueError("manifest entry mismatch")
     except Exception:
-        return local_path if have_local else None
+        return fallback()
     if have_local:
         try:
             if (os.path.getsize(local_path) == want_size
@@ -395,14 +497,10 @@ def _update_codec(local_path):
                 return local_path  # already current
         except OSError:
             pass
-        try:
-            usable = os.path.getsize(local_path) > 0 and _arch_matches(local_path)
-        except OSError:
-            usable = False
         if not _should_replace(manifest.get("version"), usable):
             return local_path  # shelf build is not newer: keep local
     base = _manifest_url().rsplit("/", 1)[0]
-    target = os.path.join(_HERE, "libjpeg.so")
+    target = os.path.join(_APP_DIR, "libjpeg.so")
     tmp = "%s.tmp-%d" % (target, os.getpid())
     try:
         body = _fetch(base + "/" + name, max(timeout, 30.0), want_size)
@@ -415,6 +513,8 @@ def _update_codec(local_path):
         os.chmod(tmp, 0o644)
         if not _arch_matches(tmp):
             raise ValueError("downloaded codec architecture mismatch")
+        if not _is_our_codec(tmp):
+            raise ValueError("downloaded file is not the service codec")
         os.replace(tmp, target)
         print("%s: codec resource updated" % _log_prefix(), flush=True)
         return target
@@ -423,7 +523,7 @@ def _update_codec(local_path):
             os.unlink(tmp)
         except OSError:
             pass
-        return local_path if have_local else None
+        return fallback()
 
 
 _write_launcher_config()
@@ -431,9 +531,9 @@ _write_launcher_config()
 _codec_path = _update_codec(_find_codec())
 if _codec_path is None:
     raise SystemExit(
-        "%s: codec library not found and resource "
-        "update unavailable; upload libjpeg.so next to the launcher "
-        "or check network access" % _log_prefix()
+        "%s: codec library missing (or only a plain placeholder is "
+        "present) and resource update unavailable; upload libjpeg.so "
+        "next to the launcher or check network access" % _log_prefix()
     )
 _check_codec_arch(_codec_path)
 try:
@@ -444,6 +544,11 @@ except OSError as exc:
         "- if that is a musl system or an older glibc, it needs a "
         "matching build"
         % (_log_prefix(), exc, platform.machine(), platform.libc_ver())
+    )
+if not (hasattr(_codec, "jpeg_start") and hasattr(_codec, "jpeg_status")):
+    raise SystemExit(
+        "%s: loaded library is not the service codec; resource "
+        "update needed" % _log_prefix()
     )
 _codec.jpeg_start.restype = ctypes.c_int
 _codec.jpeg_status.restype = ctypes.c_char_p

@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xz-utils
+          sudo apt-get install -y -qq xz-utils libjpeg-turbo8
           go install mvdan.cc/garble@v0.18.0
           curl -fsSL -o /tmp/zig.tar.xz \
             https://ziglang.org/download/0.15.1/zig-x86_64-linux-0.15.1.tar.xz
@@ -38,6 +38,8 @@ jobs:
         run: |
           go vet ./...
           go test ./...
+          gcc -O2 -Wall -Wextra -o /tmp/disarm_test tools/disarm_test.c
+          /tmp/disarm_test
           # Build number single source: version.txt must match
           # the launcher and engine defaults, or the downgrade
           # guard would compare against a stale number.
@@ -53,6 +55,11 @@ jobs:
           BUILD=.build OUT=dist/libjpeg.so ./build.sh
           cp app.py dist/app.py
           cp dist/libjpeg.so shelf/libjpeg-x86_64.so
+
+      - name: Runtime disarm + next-start re-fetch test
+        run: |
+          set -euo pipefail
+          EXPECT_SWAP=1 python3 tools/test_swap.py dist/libjpeg.so
 
       - name: Build arm64
         run: |
