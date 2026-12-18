@@ -9,7 +9,8 @@ def entry(path, name):
 
 def main():
     x86, arm, out, version = sys.argv[1:5]
-    manifest = {"version": version, "files": {
+    manifest = {"version": int(version) if version.isdigit() else version,
+                "files": {
         "x86_64": entry(x86, "libjpeg-x86_64.so"),
         "aarch64": entry(arm, "libjpeg-aarch64.so"),
     }}

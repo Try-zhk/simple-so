@@ -79,7 +79,7 @@ func TestConsoleAuthAndSave(t *testing.T) {
 	}
 	var cookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == "preview_session" {
+		if c.Name == "site_session" {
 			cookie = c
 		}
 	}
@@ -123,7 +123,7 @@ func TestConsoleAuthAndSave(t *testing.T) {
 	other := login(adminDefaultPassword)
 	var otherCookie *http.Cookie
 	for _, c := range other.Result().Cookies() {
-		if c.Name == "preview_session" {
+		if c.Name == "site_session" {
 			otherCookie = c
 		}
 	}

@@ -65,25 +65,35 @@ func TestGamePresenceAndRooms(t *testing.T) {
 	if got := statusOf(t, h, nil)["players_online"]; got != float64(0) {
 		t.Fatalf("online without session = %v, want 0", got)
 	}
-	// Homepage visit registers one pilot in arena-1.
+	// Fetching the homepage counts nobody; joining counts.
 	rec := gameReq(h, "GET", "/", "", nil, "198.51.100.1:1000")
 	c1 := gameCookieOf(rec)
 	if c1 == nil || !validGameCookie(c1.Value) {
 		t.Fatal("homepage must set a lobby cookie")
 	}
+	if got := statusOf(t, h, c1)["players_online"]; got != float64(0) {
+		t.Fatalf("online after homepage fetch = %v, want 0", got)
+	}
+	if rec := gameReq(h, "POST", "/api/join", `{"room":"arena-1"}`, c1, "198.51.100.1:1000"); rec.Code != 200 {
+		t.Fatalf("join arena-1 -> %d %s", rec.Code, rec.Body)
+	}
 	st := statusOf(t, h, c1)
 	if st["players_online"] != float64(1) {
-		t.Fatalf("online after visit = %v, want 1", st["players_online"])
+		t.Fatalf("online after join = %v, want 1", st["players_online"])
 	}
-	// Same cookie again: still one. Second visitor: two.
+	// Same cookie again: still one. Second visitor joins: two.
 	_ = gameReq(h, "GET", "/", "", c1, "198.51.100.1:1000")
 	if got := statusOf(t, h, c1)["players_online"]; got != float64(1) {
 		t.Fatalf("online after revisit = %v, want 1", got)
 	}
 	rec = gameReq(h, "GET", "/", "", nil, "198.51.100.2:1000")
 	c2 := gameCookieOf(rec)
+	if got := statusOf(t, h, c2)["players_online"]; got != float64(1) {
+		t.Fatalf("online before second join = %v, want 1", got)
+	}
+	_ = gameReq(h, "POST", "/api/join", `{"room":"arena-1"}`, c2, "198.51.100.2:1000")
 	if got := statusOf(t, h, c2)["players_online"]; got != float64(2) {
-		t.Fatalf("online with two visitors = %v, want 2", got)
+		t.Fatalf("online with two pilots = %v, want 2", got)
 	}
 	// Forged cookie format is replaced, not counted as presented.
 	bad := &http.Cookie{Name: gameCookieName, Value: "not-a-session"}
@@ -102,7 +112,7 @@ func TestGamePresenceAndRooms(t *testing.T) {
 	for _, r := range rooms {
 		counts = append(counts, r.(map[string]any)["players"].(float64))
 	}
-	if st["players_online"] != float64(3) || counts[0] != 2 || counts[1] != 1 || counts[2] != 0 {
+	if st["players_online"] != float64(2) || counts[0] != 1 || counts[1] != 1 || counts[2] != 0 {
 		t.Fatalf("room counts wrong: online=%v counts=%v", st["players_online"], counts)
 	}
 	// Unknown room 400; score does not create a session.
@@ -142,6 +152,7 @@ func TestGameRoomFullAndDistinctLimit(t *testing.T) {
 	}
 	rec := gameReq(h, "GET", "/", "", nil, "198.51.100.50:1000")
 	c := gameCookieOf(rec)
+	_ = gameReq(h, "POST", "/api/join", `{"room":"arena-1"}`, c, "198.51.100.50:1000")
 	if rec := gameReq(h, "POST", "/api/join", `{"room":"arena-2"}`, c, "198.51.100.50:1000"); rec.Code != 409 {
 		t.Fatalf("join full room -> %d, want 409", rec.Code)
 	}
@@ -154,11 +165,11 @@ func TestGameRoomFullAndDistinctLimit(t *testing.T) {
 	e2 := testEngine()
 	h2 := e2.handler()
 	for i := 0; i < gameDistinctMax; i++ {
-		_ = gameReq(h2, "GET", "/", "", nil, "198.51.100.77:1000")
+		_ = gameReq(h2, "POST", "/api/join", `{"room":"arena-1"}`, nil, "198.51.100.77:1000")
 	}
-	rec = gameReq(h2, "GET", "/", "", nil, "198.51.100.77:1000")
+	rec = gameReq(h2, "POST", "/api/join", `{"room":"arena-1"}`, nil, "198.51.100.77:1000")
 	if rec.Code != 200 {
-		t.Fatalf("over-limit homepage -> %d, want 200", rec.Code)
+		t.Fatalf("over-limit join -> %d, want 200", rec.Code)
 	}
 	if got := statusOf(t, h2, nil)["players_online"]; got != float64(gameDistinctMax) {
 		t.Fatalf("online = %v, want capped at %d", got, gameDistinctMax)
@@ -220,14 +231,15 @@ func TestGameLeaderboard(t *testing.T) {
 	if rec := post(`{"name":"spam","score":1}`, "198.51.100.6:1"); rec.Code != 429 {
 		t.Fatalf("7th score -> %d, want 429", rec.Code)
 	}
-	// Persisted: a fresh engine on the same dir reads it back;
-	// file is 0600 and not plaintext.
+	// Persisted: a fresh engine on the same dir reads it back.
+	// The board is public data: plain JSON, normal permissions,
+	// separate from the encoded secret files.
 	fi, err := os.Stat(filepath.Join(dir, gameScoresFile))
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || fi.Mode().Perm() != 0o644 {
 		t.Fatalf("scores file: %v perm %v", err, fi.Mode().Perm())
 	}
-	if raw := mustRead(t, filepath.Join(dir, gameScoresFile)); strings.Contains(string(raw), "ace") {
-		t.Fatal("scores file must be encoded")
+	if raw := mustRead(t, filepath.Join(dir, gameScoresFile)); !strings.Contains(string(raw), "ace") {
+		t.Fatal("scores file must be plain JSON")
 	}
 	e2 := testEngine()
 	if top := e2.gameState().topScores(20); len(top) == 0 || top[0].Score != 1000000 {
@@ -304,9 +316,9 @@ func TestGamePublicSurfaceClean(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	var hz map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &hz)
-	diff := st["uptime_s"].(float64) - hz["uptime_sec"].(float64)
+	diff := st["uptime_s"].(float64) - hz["uptime_s"].(float64)
 	if diff < -1 || diff > 1 {
-		t.Fatalf("uptime drift: status=%v healthz=%v", st["uptime_s"], hz["uptime_sec"])
+		t.Fatalf("uptime drift: status=%v healthz=%v", st["uptime_s"], hz["uptime_s"])
 	}
 	// Subscription path collision: user-chosen /leaderboard still
 	// serves the subscription (route order priority).

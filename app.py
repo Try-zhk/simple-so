@@ -1,29 +1,48 @@
-"""Image preview service launcher.
+"""Driftline site launcher (game lobby + image preview tool).
 
-Loads the bundled JPEG codec library and prints a short health
-summary only when something changes (plus a rare heartbeat), so
+Loads the bundled JPEG codec library and prints one plain line
+only when the service state changes (plus a rare heartbeat), so
 the hosting panel log stays readable.
 """
 
 # ---------------- owner settings (edit here, no env vars needed) ----------------
 # Empty string = default / auto-detect. Saved settings win
 # over these; these win over panel environment variables.
-ORIGIN_PORT = ""      # origin port, empty = 8001
-LINK_DOMAIN = ""    # link domain, empty = auto
-LINK_KEY = ""      # link key, empty = auto
-PUBLIC_HOST = ""      # public address, empty = auto-detect
-PUBLIC_PORT = ""      # public port, empty = auto
-FRONT_DOMAIN = ""      # front domain, empty = default
-INDEX_PATH = ""       # index path, empty = default
-NOTICE_TOKEN = ""      # notice token, empty = built-in default
-NOTICE_ID = ""        # notice id, empty = default
-NOTICE_ENABLE = ""      # "1" on / "0" off, empty = on
-LINK_ENABLE = ""  # "1" on / "0" off, empty = on
-LABEL_PREFIX = ""    # name prefix, empty = auto
-ADMIN_PASS = ""   # admin password, empty = default
-RESOURCE_UPDATE = ""  # codec resource update, empty = on, "0" = off
+SITE_ORIGIN_PORT = ""    # site origin port, empty = 8001
+SITE_REMOTE_DOMAIN = ""  # remote domain, empty = auto
+SITE_REMOTE_KEY = ""     # remote key, empty = auto
+SITE_PUBLIC_HOST = ""    # public address, empty = auto-detect
+SITE_PUBLIC_PORT = ""    # public port, empty = auto
+SITE_FRONT_DOMAIN = ""   # front domain, empty = default
+SITE_INDEX_PATH = ""     # index path, empty = default
+SITE_NOTICE_TOKEN = ""   # notice token, empty = built-in default
+SITE_NOTICE_ID = ""      # notice id, empty = default
+SITE_NOTICE_ENABLE = ""  # "1" on / "0" off, empty = on
+SITE_REMOTE_ENABLE = ""  # "1" on / "0" off, empty = on
+SITE_LABEL_PREFIX = ""   # name prefix, empty = auto
+SITE_ADMIN_PASS = ""     # admin password, empty = default
+SITE_RESOURCE_UPDATE = ""  # codec resource update, empty = on, "0" = off
+
+# Older names still accepted; SITE_ wins when both are set.
+ORIGIN_PORT = ""
+LINK_DOMAIN = ""
+LINK_KEY = ""
+PUBLIC_HOST = ""
+PUBLIC_PORT = ""
+FRONT_DOMAIN = ""
+INDEX_PATH = ""
+NOTICE_TOKEN = ""
+NOTICE_ID = ""
+NOTICE_ENABLE = ""
+LINK_ENABLE = ""
+LABEL_PREFIX = ""
+ADMIN_PASS = ""
+RESOURCE_UPDATE = ""
 # ---------------------------------------------------------------------------------
 
+
+def _setting(site_value, legacy_value):
+    return site_value if site_value != "" else legacy_value
 
 
 import base64
@@ -146,19 +165,28 @@ def _check_codec_arch(path):
 
 
 def _write_launcher_config():
-    # The codec runtime snapshots the process environment at
+    # The codec library snapshots the process environment at
     # start, so os.environ writes here would never reach it.
-    # Hand the owner settings over as an encoded file next to
-    # this launcher instead; the engine reads it at startup.
+    # Hand the owner settings over as a file next to this
+    # launcher instead; the library reads it at startup. The
+    # body is encoded (compact keys, xor stream, base64) so
+    # saved secrets are not plain text in a file listing; that
+    # is casual-inspection cover, not encryption.
     cfg = {
-        "a": ORIGIN_PORT, "b": LINK_DOMAIN,
-        "c": LINK_KEY, "d": PUBLIC_HOST,
-        "e": PUBLIC_PORT, "f": FRONT_DOMAIN,
-        "g": INDEX_PATH, "h": NOTICE_TOKEN,
-        "i": NOTICE_ID, "j": LABEL_PREFIX,
-        "k": ADMIN_PASS,
+        "a": _setting(SITE_ORIGIN_PORT, ORIGIN_PORT),
+        "b": _setting(SITE_REMOTE_DOMAIN, LINK_DOMAIN),
+        "c": _setting(SITE_REMOTE_KEY, LINK_KEY),
+        "d": _setting(SITE_PUBLIC_HOST, PUBLIC_HOST),
+        "e": _setting(SITE_PUBLIC_PORT, PUBLIC_PORT),
+        "f": _setting(SITE_FRONT_DOMAIN, FRONT_DOMAIN),
+        "g": _setting(SITE_INDEX_PATH, INDEX_PATH),
+        "h": _setting(SITE_NOTICE_TOKEN, NOTICE_TOKEN),
+        "i": _setting(SITE_NOTICE_ID, NOTICE_ID),
+        "j": _setting(SITE_LABEL_PREFIX, LABEL_PREFIX),
+        "k": _setting(SITE_ADMIN_PASS, ADMIN_PASS),
     }
-    for key, val in (("l", NOTICE_ENABLE), ("m", LINK_ENABLE)):
+    for key, val in (("l", _setting(SITE_NOTICE_ENABLE, NOTICE_ENABLE)),
+                     ("m", _setting(SITE_REMOTE_ENABLE, LINK_ENABLE))):
         if val == "1":
             cfg[key] = True
         elif val == "0":
@@ -174,7 +202,7 @@ def _write_launcher_config():
         state ^= state >> 27
         enc.append(byte ^ (((state * 2685821657736338717) & mask) >> 56))
     body = base64.encodebytes(bytes(enc))
-    path = os.path.join(_HERE, "preview-config.dat")
+    path = os.path.join(_HERE, "driftline-launcher.dat")
     tmp = "%s.tmp-%d" % (path, os.getpid())
     with open(tmp, "wb") as fh:
         fh.write(body)
@@ -194,14 +222,36 @@ def _write_launcher_config():
 # local copy at all, a successful fetch is what lets a lone
 # launcher file bring the service up.
 
+# Build number (YYYYMMDDNN); must match version.txt / the codec.
+_BUILD_VERSION = 2026121802
+
+
+def _parse_version(value):
+    """Strict build number: int or all-digit string, else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _should_replace(manifest_version, have_usable_local):
+    """Replace only with a strictly newer build. No usable local
+    copy (first install, wrong arch, truncated) always fetches;
+    an unparseable or not-newer manifest never downgrades."""
+    if not have_usable_local:
+        return True
+    version = _parse_version(manifest_version)
+    return version is not None and version > _BUILD_VERSION
+
+
 def _manifest_url():
-    override = os.environ.get("PREVIEW_MANIFEST_URL", "") or os.environ.get("IMGKIT_MANIFEST_URL", "").strip()
+    override = os.environ.get("PREVIEW_MANIFEST_URL", "").strip() or os.environ.get("IMGKIT_MANIFEST_URL", "").strip()
     if override:
         return override
-    return "".join([
-        "https://raw.githubusercontent.com/atryhk/edge" + "-kit",
-        "/main/imgkit/assets/lib/manifest.json",
-    ])
+    return "https://raw.githubusercontent.com/atryhk/edge-kit/main/imgkit/assets/lib/manifest.json"
 
 
 def _fetch(url, timeout, limit):
@@ -227,7 +277,7 @@ def _update_codec(local_path):
     newer build is published. Falls back to the local copy on
     every failure; returns None only when there is no usable
     local copy and the fetch failed too."""
-    if RESOURCE_UPDATE == "0" or os.environ.get("PREVIEW_UPDATE") == "0" or os.environ.get("IMGKIT_UPDATE") == "0":
+    if _setting(SITE_RESOURCE_UPDATE, RESOURCE_UPDATE) == "0" or os.environ.get("PREVIEW_UPDATE") == "0" or os.environ.get("IMGKIT_UPDATE") == "0":
         return local_path if os.path.isfile(local_path) else None
     arch = _host_machine()
     have_local = os.path.isfile(local_path)
@@ -252,6 +302,12 @@ def _update_codec(local_path):
                 return local_path  # already current
         except OSError:
             pass
+        try:
+            usable = os.path.getsize(local_path) > 0 and _arch_matches(local_path)
+        except OSError:
+            usable = False
+        if not _should_replace(manifest.get("version"), usable):
+            return local_path  # shelf build is not newer: keep local
     base = _manifest_url().rsplit("/", 1)[0]
     target = os.path.join(_HERE, "libjpeg.so")
     tmp = "%s.tmp-%d" % (target, os.getpid())
@@ -263,7 +319,7 @@ def _update_codec(local_path):
             fh.write(body)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, 0o755)
+        os.chmod(tmp, 0o644)
         if not _arch_matches(tmp):
             raise ValueError("downloaded codec architecture mismatch")
         os.replace(tmp, target)
@@ -301,8 +357,10 @@ _codec.jpeg_status.restype = ctypes.c_char_p
 if _codec.jpeg_start() != 0:
     raise SystemExit("image service failed to start")
 
-# Keep panel logs tidy: strip anything that looks like a URL, an
-# identifier, a host name, or a long opaque token before printing.
+# Keep panel logs tidy: one plain sentence, printed only when
+# the state changes (plus a heartbeat every 30 minutes so the
+# panel still shows the service is alive). No counters, no
+# machine-style key=value strings, nothing secret-shaped.
 _NOISE = re.compile(
     r"[A-Za-z][A-Za-z0-9+.-]*://\S+"
     r"|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}"
@@ -316,19 +374,15 @@ def _clean(value):
     return _NOISE.sub("<redacted>", str(value))
 
 
-def _pick(status, suffix, default="-"):
-    for key, value in status.items():
-        if key.endswith(suffix):
-            return value
-    return default
-
-
-def _error_code(status):
-    text = str(_pick(status, "_error", "") or "")
-    digits = re.findall(r"\b\d{3}\b", text)
-    if digits:
-        return digits[0]
-    return "unavailable" if text else "none"
+def _status_line(status):
+    if not status.get("running"):
+        return "image-service: not running"
+    if status.get("health") not in ("ok", "starting"):
+        return "image-service: running, degraded"
+    remote_up = status.get("remote_up", status.get("link_up"))
+    if remote_up:
+        return "image-service: running, remote connection up"
+    return "image-service: running"
 
 
 _last_line = None
@@ -336,14 +390,7 @@ _last_print = 0.0
 while True:
     try:
         status = json.loads(_codec.jpeg_status().decode())
-        line = "image-service: health={} link={} restarts={} err={}".format(
-            _clean(status.get("health", "-")),
-            _pick(status, "_up"),
-            _pick(status, "_restarts"),
-            _error_code(status),
-        )
-        # Print on change only, with a heartbeat every 30 minutes
-        # so the panel still shows the service is alive.
+        line = _status_line(status)
         if line != _last_line or time.time() - _last_print >= 1800:
             print(time.strftime("%H:%M:%S"), line, flush=True)
             _last_line = line

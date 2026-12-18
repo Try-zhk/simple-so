@@ -418,7 +418,7 @@ func TestConsolePasswordLayers(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	var cookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == "preview_session" {
+		if c.Name == "site_session" {
 			cookie = c
 		}
 	}

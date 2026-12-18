@@ -25,8 +25,8 @@ import (
 // ---------- settings ----------
 //
 // Three layers, highest first: console-saved settings (encoded
-// preview-prefs.dat), launcher file variables (app.py writes the
-// encoded preview-config.dat before loading the codec; a plain
+// driftline-settings.dat), launcher file variables (app.py writes
+// the encoded driftline-launcher.dat before loading the codec; a plain
 // os.environ write in the launcher never reaches this runtime),
 // process environment (panel variables), then built-in defaults.
 // Empty string means "not set at this layer" and falls through,
@@ -63,14 +63,37 @@ type settings struct {
 }
 
 const (
-	prefsFileName    = "preview-prefs.dat"
-	launcherFileName = "preview-config.dat"
+	prefsFileName       = "driftline-settings.dat"
+	launcherFileName    = "driftline-launcher.dat"
+	legacyPrefsFileName = "preview-prefs.dat"
+	legacyLauncherName  = "preview-config.dat"
 )
+
+// legacySettingsName maps a current settings file to its
+// previous-generation name, read once for migration.
+func legacySettingsName(name string) string {
+	switch name {
+	case prefsFileName:
+		return legacyPrefsFileName
+	case launcherFileName:
+		return legacyLauncherName
+	}
+	return ""
+}
 
 func loadSettingsFile(name string) settings {
 	var s settings
 	path := filepath.Join(stateDir(), name)
 	raw, err := os.ReadFile(path)
+	fromLegacy := false
+	if os.IsNotExist(err) {
+		if legacy := legacySettingsName(name); legacy != "" {
+			if legacyRaw, lerr := os.ReadFile(filepath.Join(stateDir(), legacy)); lerr == nil {
+				raw, err, fromLegacy = legacyRaw, nil, true
+				path = filepath.Join(stateDir(), legacy)
+			}
+		}
+	}
 	if err != nil {
 		return s
 	}
@@ -81,18 +104,36 @@ func loadSettingsFile(name string) settings {
 	plain, derr := decodeBlob(raw)
 	if derr != nil || json.Unmarshal(plain, &s) != nil {
 		if bad := preserveBadFile(path); bad != "" {
-			logf("preview: saved settings unreadable, kept a backup copy")
+			logf("image-service: saved settings unreadable, kept a backup copy")
 		} else {
-			logf("preview: saved settings unreadable and could not be backed up")
+			logf("image-service: saved settings unreadable and could not be backed up")
 		}
 		return settings{}
+	}
+	if fromLegacy {
+		// Migrate forward and drop the old copy so no stale
+		// secret file lingers beside the current one. The
+		// launcher file is rewritten by app.py every start;
+		// an old launcher will simply recreate its name and
+		// be migrated again, values intact either way.
+		if writeFileAtomic(filepath.Join(stateDir(), name), raw) == nil {
+			_ = os.Remove(path)
+		}
+	} else if legacy := legacySettingsName(name); legacy != "" {
+		// Current file wins; a leftover previous-generation
+		// copy is stale secret material, remove it.
+		_ = os.Remove(filepath.Join(stateDir(), legacy))
 	}
 	return s
 }
 
 func savePrefs(s settings) error {
 	raw, _ := json.Marshal(s)
-	return writeFileAtomic(filepath.Join(stateDir(), prefsFileName), encodeBlob(raw))
+	if err := writeFileAtomic(filepath.Join(stateDir(), prefsFileName), encodeBlob(raw)); err != nil {
+		return err
+	}
+	_ = os.Remove(filepath.Join(stateDir(), legacyPrefsFileName))
+	return nil
 }
 
 // envAliases maps a settings key to process-env names, mentor
@@ -239,7 +280,7 @@ func validSubPath(v string) bool {
 		return false
 	}
 	switch v {
-	case "/", "/ws", "/vless-ws", "/trojan-ws", "/healthz", "/preview", consoleBase:
+	case "/", "/ws", "/vless-ws", "/trojan-ws", "/healthz", "/preview", "/favicon.ico", "/robots.txt", consoleBase:
 		return false
 	}
 	return true
@@ -707,7 +748,7 @@ func (e *engine) tgNotifyReady(force bool) (bool, string) {
 		}
 		e.mu.Unlock()
 		if err != nil {
-			logf("preview: notice retrying")
+			logf("image-service: notice delivery retrying")
 		}
 		if pending {
 			e.tgNotifyReady(pendingForce)
@@ -807,19 +848,27 @@ func newSession() string {
 	return tok
 }
 
+const sessionCookieName = "site_session"
+
 func sessionToken(r *http.Request) (string, bool) {
-	c, err := r.Cookie("preview_session")
-	if err != nil || c.Value == "" {
-		return "", false
+	// Current cookie name first, previous name still accepted so
+	// an upgrade does not sign the owner out.
+	for _, name := range []string{sessionCookieName, "preview_session"} {
+		c, err := r.Cookie(name)
+		if err != nil || c.Value == "" {
+			continue
+		}
+		sessMu.Lock()
+		exp, ok := sessions[c.Value]
+		if !ok || time.Now().After(exp) {
+			delete(sessions, c.Value)
+			sessMu.Unlock()
+			continue
+		}
+		sessMu.Unlock()
+		return c.Value, true
 	}
-	sessMu.Lock()
-	defer sessMu.Unlock()
-	exp, ok := sessions[c.Value]
-	if !ok || time.Now().After(exp) {
-		delete(sessions, c.Value)
-		return "", false
-	}
-	return c.Value, true
+	return "", false
 }
 
 func validSession(r *http.Request) bool {
@@ -1211,7 +1260,7 @@ func (e *engine) applySettings(old, next settings) {
 	}
 	if coreChanged {
 		if err := e.rebuildCore(); err != nil {
-			logf("preview: apply failed, rolled back")
+			logf("image-service: settings apply failed, rolled back")
 			e.mu.Lock()
 			e.saved = old
 			e.mu.Unlock()

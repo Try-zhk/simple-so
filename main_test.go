@@ -78,7 +78,7 @@ func TestBareSubscriptionPath(t *testing.T) {
 		"/zhkarc/", "/zhkarc/wrong-token-wrong-token",
 		"/zhkarc/" + testToken + "/extra",
 		"/sub", "/sub?k=" + testToken, "/admin", "/nodes",
-		"/index.html", "/favicon.ico", "/robots.txt", "/ws",
+		"/index.html", "/ws",
 	} {
 		code, body := get(path, nil)
 		if code != 404 || body != want404 {
@@ -115,8 +115,8 @@ func TestBareSubscriptionPath(t *testing.T) {
 	}
 	var hz map[string]any
 	if err := json.Unmarshal([]byte(body), &hz); err != nil || len(hz) != 2 ||
-		hz["ok"] == nil || hz["uptime_sec"] == nil {
-		t.Fatalf("healthz must carry only ok/uptime_sec: %s", body)
+		hz["ok"] != true || hz["uptime_s"] == nil {
+		t.Fatalf("healthz must carry only ok/uptime_s: %s", body)
 	}
 }
 
@@ -137,7 +137,7 @@ func TestStatusDesensitized(t *testing.T) {
 			t.Fatalf("Status leaked %q: %s", bad, raw)
 		}
 	}
-	for _, want := range []string{`"count":5`, `"link_up":true`, `"owner_file":"preview-index.dat"`} {
+	for _, want := range []string{`"count":5`, `"remote_up":true`, `"owner_file":"driftline-owner.dat"`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("Status missing %s: %s", want, raw)
 		}

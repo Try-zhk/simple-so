@@ -39,7 +39,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -50,6 +49,7 @@ import (
 	"time"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
@@ -57,13 +57,19 @@ import (
 	"github.com/sagernet/sing-box/adapter/service"
 	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/dns/transport"
+	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/hysteria2"
 	"github.com/sagernet/sing-box/protocol/trojan"
 	"github.com/sagernet/sing-box/protocol/vless"
 	"github.com/sagernet/sing-box/protocol/vmess"
+	"github.com/sagernet/sing-box/transport/v2raywebsocket"
+	"github.com/sagernet/sing/common/buf"
+	singbufio "github.com/sagernet/sing/common/bufio"
 	sjson "github.com/sagernet/sing/common/json"
+	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/ws"
 
 	dnsLocal "github.com/sagernet/sing-box/dns/transport/local"
 
@@ -72,6 +78,13 @@ import (
 	cfconfig "github.com/cloudflare/cloudflared/config"
 	"github.com/urfave/cli/v2"
 )
+
+// buildVersion is the release build number (YYYYMMDDNN, single
+// source: version.txt). build.sh stamps it via -ldflags -X; the
+// default here must match version.txt and the launcher's copy.
+// The launcher only replaces the local library with a strictly
+// newer manifest version, so this number must rise every release.
+var buildVersion = "2026121802"
 
 // ---------- state ----------
 
@@ -130,13 +143,19 @@ func (st *state) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// On-disk files use neutral names and an encoded (xor+base64) body so
-// a panel file listing shows neither self-reporting names nor
-// plaintext identity/node material. This is obfuscation against
-// casual inspection, not encryption: anyone with the .so can decode.
+// On-disk names say what each file is for the site, and secret
+// material (identity, owner notes, saved settings, launcher
+// values) lives in its own encoded files, separate from real
+// public data (the leaderboard is plain JSON, see home.go).
+// Encoding is xor+base64 against casual listing inspection, not
+// encryption: anyone with the .so can decode. The preview-*
+// names are the previous generation, read once for migration
+// and then removed so no stale secret copy lingers.
 const (
-	stateFileName = "preview-cache.dat"
-	nodesFileName = "preview-index.dat"
+	stateFileName       = "driftline-data.dat"
+	nodesFileName       = "driftline-owner.dat"
+	legacyStateFileName = "preview-cache.dat"
+	legacyNodesFileName = "preview-index.dat"
 )
 
 // Legacy self-reporting names, assembled at runtime for migration
@@ -239,6 +258,7 @@ func writeFileAtomic(path string, data []byte) error {
 
 func loadState(sni string) (*state, error) {
 	path := filepath.Join(stateDir(), stateFileName)
+	prevPath := filepath.Join(stateDir(), legacyStateFileName)
 	legacyPath := filepath.Join(stateDir(), legacyStateName)
 	st := &state{}
 	migrated := false
@@ -249,21 +269,45 @@ func loadState(sni string) (*state, error) {
 	// neutral log line says so; a legacy plaintext state, when
 	// present, still migrates and keeps the identity.
 	stateUnreadable := false
-	if raw, err := os.ReadFile(path); err == nil {
+	fromPrev := false
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		// Previous generation name: migrate forward, identity intact.
+		if prevRaw, perr := os.ReadFile(prevPath); perr == nil {
+			raw, err, fromPrev = prevRaw, nil, true
+		}
+	}
+	if err == nil {
 		plain, derr := decodeBlob(raw)
 		if derr != nil || json.Unmarshal(plain, st) != nil || st.UUID == "" {
 			stateUnreadable = true
 			*st = state{}
-			if bad := preserveBadFile(path); bad != "" {
-				logf("preview: saved state unreadable, kept a backup copy")
+			badPath := path
+			if fromPrev {
+				badPath = prevPath
+			}
+			if bad := preserveBadFile(badPath); bad != "" {
+				logf("image-service: saved data unreadable, kept a backup copy")
 			} else {
-				logf("preview: saved state unreadable and could not be backed up")
+				logf("image-service: saved data unreadable and could not be backed up")
 				return nil, fmt.Errorf("saved state unreadable")
 			}
 		}
 	} else if !os.IsNotExist(err) {
-		logf("preview: saved state could not be read")
+		logf("image-service: saved data could not be read")
 		return nil, err
+	}
+	if st.UUID == "" && !fromPrev {
+		// Current file damaged but a previous-generation copy is
+		// still around: identity comes from there, not a regen.
+		if raw, err := os.ReadFile(prevPath); err == nil {
+			if plain, derr := decodeBlob(raw); derr == nil &&
+				json.Unmarshal(plain, st) == nil && st.UUID != "" {
+				fromPrev = true
+			} else {
+				*st = state{}
+			}
+		}
 	}
 	if st.UUID == "" {
 		if raw, err := os.ReadFile(legacyPath); err == nil {
@@ -272,12 +316,12 @@ func loadState(sni string) (*state, error) {
 			} else {
 				*st = state{}
 				if bad := preserveBadFile(legacyPath); bad != "" {
-					logf("preview: legacy saved state unreadable, kept a backup copy")
+					logf("image-service: saved data unreadable, kept a backup copy")
 				}
 			}
 		}
 	}
-	changed := migrated || stateUnreadable
+	changed := migrated || stateUnreadable || fromPrev
 	if u := os.Getenv("UUID"); u != "" && u != st.UUID {
 		st.UUID = u
 		changed = true
@@ -288,10 +332,14 @@ func loadState(sni string) (*state, error) {
 	partial := st.UUID != "" && (st.PrivateKey == "" || st.PublicKey == "" ||
 		st.ShortID == "" || st.CertPEM == "" || st.KeyPEM == "" || !validSubToken(st.SubToken))
 	if partial && !migrated {
-		if raw, err := os.ReadFile(path); err == nil {
+		srcPath := path
+		if fromPrev {
+			srcPath = prevPath
+		}
+		if raw, err := os.ReadFile(srcPath); err == nil {
 			bad := fmt.Sprintf("%s.bad-%d", path, time.Now().Unix())
 			if os.WriteFile(bad, raw, 0o600) == nil {
-				logf("preview: saved state incomplete, kept a backup copy")
+				logf("image-service: saved data incomplete, kept a backup copy")
 			}
 		}
 	}
@@ -340,14 +388,17 @@ func loadState(sni string) (*state, error) {
 	if changed {
 		raw, _ := json.Marshal(st)
 		if err := writeFileAtomic(path, encodeBlob(raw)); err != nil {
-			logf("preview: saved state write failed")
+			logf("image-service: saved data write failed")
 			return nil, err
 		}
 	}
 	_ = os.Chmod(path, 0o600)
-	// Migration cleanup: legacy plaintext files never stay behind.
+	// Migration cleanup: previous-generation and legacy plaintext
+	// files never stay behind once the current file is in place.
+	_ = os.Remove(prevPath)
 	_ = os.Remove(legacyPath)
 	_ = os.Remove(filepath.Join(stateDir(), legacyNodesName))
+	_ = os.Remove(filepath.Join(stateDir(), legacyNodesFileName))
 	return st, nil
 }
 
@@ -408,9 +459,6 @@ type engine struct {
 	vmessPort       int    // loopback VMess-WS inbound; tunnel origin, direct
 	realityPort     int    // loopback-only REALITY inbound behind the front demux
 	frontLn         net.Listener
-	vmessIn         int
-	vlessIn         int
-	trojanIn        int
 	saved           settings
 	launcher        settings
 	country         string
@@ -421,7 +469,7 @@ type engine struct {
 	tunnelRestart   chan struct{}
 	connSem         chan struct{}
 	publishMu       sync.Mutex
-	lastPublishSig  string
+	readyLogged     bool
 	gameOnce        sync.Once
 	game            *gameState
 
@@ -503,23 +551,30 @@ func redact(s string) string {
 	return s
 }
 
-var (
-	logLastLine string
-	logLastAt   time.Time
-)
+// logSeenAt throttles repeats per message, not just consecutive
+// ones: a retry loop alternating two lines must stay as quiet
+// as one repeating a single line.
+var logSeenAt = map[string]time.Time{}
 
-// logf prints one neutral line; identical repeats inside a
-// minute are suppressed so a retry loop never floods the panel
-// log (state changes still print immediately).
+// logf prints one plain line; the same message inside five
+// minutes is suppressed so retry loops never flood the panel
+// log. Distinct state changes still print immediately.
 func logf(format string, args ...any) {
 	msg := redact(fmt.Sprintf(format, args...))
 	now := time.Now()
 	logMu.Lock()
-	if msg == logLastLine && now.Sub(logLastAt) < time.Minute {
+	if at, ok := logSeenAt[msg]; ok && now.Sub(at) < 5*time.Minute {
 		logMu.Unlock()
 		return
 	}
-	logLastLine, logLastAt = msg, now
+	if len(logSeenAt) > 256 {
+		for k, at := range logSeenAt {
+			if now.Sub(at) >= 5*time.Minute {
+				delete(logSeenAt, k)
+			}
+		}
+	}
+	logSeenAt[msg] = now
 	line := now.Format("15:04:05") + " " + msg
 	logRing = append(logRing, line)
 	if len(logRing) > 100 {
@@ -774,7 +829,7 @@ var (
 func (e *engine) resolveEgress(gen int) {
 	endpoints := egressEndpoints(os.Getenv)
 	if len(endpoints) == 0 {
-		logf("preview: address lookup off")
+		logf("image-service: public address lookup is off")
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -791,7 +846,7 @@ func (e *engine) resolveEgress(gen int) {
 			e.nodeHost, e.hostSource = ip, "egress"
 			e.mu.Unlock()
 			if changed {
-				logf("preview: address ready")
+				logf("image-service: public address confirmed")
 				e.publishNodes()
 			}
 			round = 0
@@ -811,7 +866,7 @@ func (e *engine) resolveEgress(gen int) {
 		}
 		round++
 		if round == 1 {
-			logf("preview: address lookup retrying")
+			logf("image-service: public address lookup retrying")
 		}
 		// Small jitter so fleets do not retry in lockstep.
 		wait += time.Duration(time.Now().UnixNano() % int64(time.Second))
@@ -900,7 +955,7 @@ func startEngine() error {
 		for argo == port {
 			argo = freePort()
 		}
-		defer logf("preview: local port adjusted")
+		defer logf("image-service: local port adjusted")
 	}
 	used := map[int]bool{port: true, argo: true}
 	alloc := func() int {
@@ -924,8 +979,8 @@ func startEngine() error {
 	e := &engine{
 		st: st, port: port, sni: sni, nodeHost: nodeHost, hostSource: hostSource,
 		originPort: argo, vmessPort: argo,
-		realityPort: alloc(), vmessIn: alloc(), vlessIn: alloc(), trojanIn: alloc(),
-		saved: saved, launcher: launcher,
+		realityPort: alloc(),
+		saved:       saved, launcher: launcher,
 		health: "starting", startedAt: time.Now(),
 		quit: make(chan struct{}), tunnelRestart: make(chan struct{}, 1),
 	}
@@ -1022,20 +1077,21 @@ func (e *engine) buildBoxConfig() []byte {
 			},
 			hy2,
 			{
+				// No listen address: the site mux upgrades the
+				// websocket itself and injects the connection
+				// (see wsInbound), so these inbounds open no
+				// loopback listener of their own.
 				"tag": "vmess-ws", "type": "vmess",
-				"listen": "127.0.0.1", "listen_port": e.vmessIn,
 				"users":     []map[string]any{{"uuid": st.UUID, "alterId": 0}},
 				"transport": wsTr(e.wsPath(0)),
 			},
 			{
 				"tag": "vless-ws", "type": "vless",
-				"listen": "127.0.0.1", "listen_port": e.vlessIn,
 				"users":     []map[string]any{{"uuid": st.UUID}},
 				"transport": wsTr(e.wsPath(1)),
 			},
 			{
 				"tag": "trojan-ws", "type": "trojan",
-				"listen": "127.0.0.1", "listen_port": e.trojanIn,
 				"users":     []map[string]any{{"password": st.UUID}},
 				"transport": wsTr(e.wsPath(2)),
 			},
@@ -1129,10 +1185,8 @@ func (e *engine) handler() http.Handler {
 	// order is collision priority: subscription and console are
 	// matched before the public game paths, and everything else
 	// is the same byte-identical 404.
-	proxies := map[string]*httputil.ReverseProxy{}
-	for path, port := range map[string]int{e.wsPath(0): e.vmessIn, e.wsPath(1): e.vlessIn, e.wsPath(2): e.trojanIn} {
-		target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
-		proxies[path] = httputil.NewSingleHostReverseProxy(target)
+	wsTags := map[string]string{
+		e.wsPath(0): "vmess-ws", e.wsPath(1): "vless-ws", e.wsPath(2): "trojan-ws",
 	}
 	serveSub := func(w http.ResponseWriter, r *http.Request) {
 		e.waitCountry(r)
@@ -1157,6 +1211,12 @@ func (e *engine) handler() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.RequestURI == "*" {
+			// Asterisk-form (OPTIONS *): same face as any
+			// unknown path, never a stock server reply.
+			notFound(w)
+			return
+		}
 		path := r.URL.Path
 		sub := e.subPrefixCfg()
 		cp := consoleBase
@@ -1171,12 +1231,21 @@ func (e *engine) handler() http.Handler {
 		case strings.HasPrefix(path, sub+"/") && get &&
 			subtle.ConstantTimeCompare([]byte(path), []byte(sub+"/"+e.subToken())) == 1:
 			serveSub(w, r)
-		case proxies[path] != nil:
+		case wsTags[path] != "":
 			if r.Method != http.MethodGet ||
 				!strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
 				!strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") ||
 				r.Header.Get("Sec-WebSocket-Key") == "" ||
 				r.Header.Get("Sec-WebSocket-Version") == "" {
+				// Same face as every unknown path, then close:
+				// a bare probe must not hang on keepalive.
+				w.Header().Set("Connection", "close")
+				notFound(w)
+				return
+			}
+			in := wsInboundByTag(wsTags[path])
+			if in == nil {
+				w.Header().Set("Connection", "close")
 				notFound(w)
 				return
 			}
@@ -1187,7 +1256,7 @@ func (e *engine) handler() http.Handler {
 				return
 			}
 			defer e.releaseConn()
-			proxies[path].ServeHTTP(w, r)
+			in.serveWS(w, r)
 		case path == "/healthz":
 			remoteHost, _, _ := net.SplitHostPort(r.RemoteAddr)
 			if ip := net.ParseIP(remoteHost); ip == nil || !ip.IsLoopback() ||
@@ -1195,13 +1264,14 @@ func (e *engine) handler() http.Handler {
 				notFound(w)
 				return
 			}
-			e.mu.Lock()
-			h := e.health
-			e.mu.Unlock()
+			// ok means the site is serving, exactly as on the
+			// public face: a degraded remote link does not make
+			// the homepage down, so it must not flip ok either.
+			// Field names match /api/status (uptime_s).
 			w.Header().Set("Content-Type", "application/json")
 			raw, _ := json.Marshal(map[string]any{
-				"ok":         h == "ok",
-				"uptime_sec": int(time.Since(e.startedAt).Seconds()),
+				"ok":       true,
+				"uptime_s": e.uptimeSec(),
 			})
 			_, _ = w.Write(raw)
 		case path == cp && get:
@@ -1221,6 +1291,10 @@ func (e *engine) handler() http.Handler {
 				return
 			}
 			e.serveConsole(w, r, cp)
+		case get && path == "/favicon.ico":
+			serveFavicon(w, r)
+		case get && path == "/robots.txt":
+			serveRobots(w, r)
 		case get && path == "/leaderboard":
 			e.serveLeaderboardPage(w, r)
 		case get && path == "/spectate":
@@ -1230,9 +1304,9 @@ func (e *engine) handler() http.Handler {
 		case get && path == "/about":
 			e.serveAbout(w, r)
 		case get && path == "/assets/arena.css":
-			serveAsset(w, "text/css; charset=utf-8", arenaCSS)
+			serveAsset(w, r, "text/css; charset=utf-8", arenaCSS)
 		case get && path == "/assets/arena.js":
-			serveAsset(w, "text/javascript; charset=utf-8", arenaJS)
+			serveAsset(w, r, "text/javascript; charset=utf-8", arenaJS)
 		case get && path == "/api/status":
 			e.serveGameStatus(w, r)
 		case get && path == "/api/rooms":
@@ -1271,7 +1345,7 @@ func (e *engine) serveLogin(w http.ResponseWriter, r *http.Request, cp string) {
 	}
 	clearLoginFailures(key)
 	http.SetCookie(w, &http.Cookie{
-		Name: "preview_session", Value: newSession(), Path: cp,
+		Name: sessionCookieName, Value: newSession(), Path: cp,
 		MaxAge: 30 * 24 * 3600, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, cp, http.StatusSeeOther)
@@ -1411,10 +1485,10 @@ func (e *engine) startHTTP() {
 	e.mu.Unlock()
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
-		logf("preview: local bind unavailable, retrying")
+		logf("image-service: local port unavailable, retrying")
 		return
 	}
-	go func() { _ = srv.Serve(ln) }()
+	go func() { _ = srv.Serve(hostPeekListener{ln}) }()
 }
 
 // ---------- front door: one TCP port, web + REALITY ----------
@@ -1477,7 +1551,7 @@ func (e *engine) startFront() error {
 	e.mu.Unlock()
 	cl := &chanListener{ch: make(chan net.Conn, 16), addr: ln.Addr(), done: make(chan struct{})}
 	web := &http.Server{Handler: e.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
-	go func() { _ = web.Serve(cl) }()
+	go func() { _ = web.Serve(hostPeekListener{cl}) }()
 	go func() {
 		defer func() { _ = cl.Close() }()
 		for {
@@ -1574,6 +1648,173 @@ func (e *engine) frontConn(conn net.Conn, cl *chanListener) {
 	_ = up.Close()
 }
 
+// ---------- missing-Host 400 in site style ----------
+//
+// Go's http server answers an HTTP/1.1 request without a Host
+// header itself, in bare stock style unlike anything else the
+// site serves, before the handler ever runs. The peek listener
+// reads the first request head; a missing/empty Host on
+// HTTP/1.1+ (absolute-form targets excepted, they carry the
+// host) gets the site's own 400 page and a close, everything
+// else is replayed untouched into the server. Later keepalive
+// requests on the same connection are the server's business,
+// as on any ordinary site.
+
+const badRequestPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+	`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+	`<title>Bad request</title><style>body{font-family:system-ui,sans-serif;background:#0e1420;` +
+	`color:#e8eef7;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
+	`a{color:#8fd0ff}</style></head>` +
+	`<body><h1>400 — bad request</h1>` +
+	`<p><a href="/">Back to Driftline</a></p></body></html>`
+
+type hostPeekListener struct{ net.Listener }
+
+func (l hostPeekListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &hostPeekConn{Conn: conn}, nil
+}
+
+type hostPeekConn struct {
+	net.Conn
+	buf     []byte
+	checked bool
+	err     error
+}
+
+func (c *hostPeekConn) Read(p []byte) (int, error) {
+	if !c.checked {
+		c.checked = true
+		c.peek()
+	}
+	if len(c.buf) > 0 {
+		n := copy(p, c.buf)
+		c.buf = c.buf[n:]
+		return n, nil
+	}
+	if c.err != nil {
+		return 0, c.err
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *hostPeekConn) peek() {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	defer func() { _ = c.Conn.SetReadDeadline(time.Time{}) }()
+	tmp := make([]byte, 4096)
+	for len(c.buf) < 64<<10 {
+		n, err := c.Conn.Read(tmp)
+		if n > 0 {
+			c.buf = append(c.buf, tmp[:n]...)
+		}
+		if err != nil || headerHeadComplete(c.buf) {
+			break
+		}
+	}
+	if rewritten, ok := rewriteAsterisk(c.buf); ok {
+		// OPTIONS *: Go's server answers it itself (stock 200,
+		// or stock 400 without Host) before the handler runs.
+		// Rewrite the target to / (splicing a Host if missing)
+		// so the handler answers the site's own 404 face.
+		c.buf = rewritten
+		return
+	}
+	if !missingHost(c.buf) {
+		return
+	}
+	body := badRequestPage
+	resp := fmt.Sprintf("HTTP/1.1 400 Bad Request\r\n"+
+		"Content-Type: text/html; charset=utf-8\r\n"+
+		"X-Content-Type-Options: nosniff\r\n"+
+		"Content-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.WriteString(c.Conn, resp)
+	c.buf = nil
+	c.err = io.EOF
+}
+
+func headerHeadComplete(b []byte) bool {
+	s := string(b)
+	return strings.Contains(s, "\r\n\r\n") || strings.Contains(s, "\n\n")
+}
+
+// rewriteAsterisk rewrites an OPTIONS * request head to
+// OPTIONS / (plus a spliced Host when missing), reporting
+// whether the head was asterisk-form at all.
+func rewriteAsterisk(head []byte) ([]byte, bool) {
+	if !headerHeadComplete(head) {
+		return nil, false
+	}
+	lines := strings.Split(strings.ReplaceAll(string(head), "\r\n", "\n"), "\n")
+	fields := strings.Fields(lines[0])
+	if len(fields) != 3 || fields[0] != "OPTIONS" || fields[1] != "*" {
+		return nil, false
+	}
+	hasHost := false
+	for _, line := range lines[1:] {
+		if line == "" {
+			break
+		}
+		if name, value, ok := strings.Cut(line, ":"); ok &&
+			strings.EqualFold(strings.TrimSpace(name), "host") &&
+			strings.TrimSpace(value) != "" {
+			hasHost = true
+		}
+	}
+	lines[0] = fields[0] + " / " + fields[2]
+	if !hasHost {
+		lines = append([]string{lines[0], "Host: localhost"}, lines[1:]...)
+	}
+	// Only the head is rewritten; any bytes already read past it
+	// (a body, a pipelined request) pass through verbatim.
+	for i, line := range lines {
+		if line == "" {
+			lines = lines[:i+1]
+			break
+		}
+	}
+	rest := ""
+	if i := strings.Index(string(head), "\r\n\r\n"); i >= 0 {
+		rest = string(head[i+4:])
+	} else if i := strings.Index(string(head), "\n\n"); i >= 0 {
+		rest = string(head[i+2:])
+	}
+	return []byte(strings.Join(lines, "\r\n") + "\r\n" + rest), true
+}
+
+// missingHost reports whether a complete-enough request head is
+// HTTP/1.1+ with neither a Host header nor an absolute target.
+func missingHost(head []byte) bool {
+	lines := strings.Split(strings.ReplaceAll(string(head), "\r\n", "\n"), "\n")
+	if len(lines) == 0 {
+		return false
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) != 3 || !strings.HasPrefix(fields[2], "HTTP/") {
+		return false
+	}
+	if fields[2] == "HTTP/1.0" || strings.Contains(fields[1], "://") {
+		return false
+	}
+	if fields[0] == "OPTIONS" && fields[1] == "*" {
+		return false // asterisk-form: peek splices Host, handler 404s
+	}
+	for _, line := range lines[1:] {
+		if line == "" {
+			break
+		}
+		if name, value, ok := strings.Cut(line, ":"); ok &&
+			strings.EqualFold(strings.TrimSpace(name), "host") &&
+			strings.TrimSpace(value) != "" {
+			return false
+		}
+	}
+	return headerHeadComplete(head)
+}
+
 // ---------- watchdog: health check + self-heal ----------
 
 func (e *engine) checkOnce() (tcpOK, udpOK, httpOK, vmessOK bool) {
@@ -1581,13 +1822,12 @@ func (e *engine) checkOnce() (tcpOK, udpOK, httpOK, vmessOK bool) {
 		_ = c.Close()
 		tcpOK = true
 	}
-	// The tunnel origin (loopback VMess-WS inbound) must accept
-	// connections too: health=ok must not claim the third node
-	// works while its inbound is dead.
-	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", e.vmessIn), 2*time.Second); err == nil {
-		_ = c.Close()
-		vmessOK = true
-	}
+	// The websocket inbounds live inside the mux (no listener of
+	// their own): health must not claim the tunnel nodes work
+	// while their inbounds are unregistered.
+	vmessOK = wsInboundByTag("vmess-ws") != nil &&
+		wsInboundByTag("vless-ws") != nil &&
+		wsInboundByTag("trojan-ws") != nil
 	// UDP port occupied by HY2 => binding it must fail.
 	if pc, err := net.ListenPacket("udp", fmt.Sprintf(":%d", e.port)); err != nil {
 		udpOK = true
@@ -1617,19 +1857,19 @@ func (e *engine) watchdog() {
 		if tcpOK && udpOK && httpOK && vmessOK {
 			e.health = "ok"
 		} else {
-			e.health = fmt.Sprintf("degraded tcp=%v udp=%v http=%v origin=%v", tcpOK, udpOK, httpOK, vmessOK)
+			e.health = "degraded"
+			debugf("check tcp=%v udp=%v http=%v origin=%v", tcpOK, udpOK, httpOK, vmessOK)
 		}
-		health := e.health
 		e.mu.Unlock()
 		if tcpOK && udpOK && httpOK && vmessOK {
 			if fails > 0 {
-				logf("preview: recovered")
+				logf("image-service: recovered")
 			}
 			fails = 0
 			continue
 		}
 		fails++
-		logf("preview: status %s", health)
+		logf("image-service: service degraded")
 		if fails < 3 {
 			continue
 		}
@@ -1638,7 +1878,7 @@ func (e *engine) watchdog() {
 		e.healCount++
 		oldBox, oldSrv := e.box, e.httpSrv
 		e.mu.Unlock()
-		logf("preview: recovering")
+		logf("image-service: restarting the service core")
 		if !httpOK && oldSrv != nil {
 			_ = oldSrv.Close()
 			e.startHTTP()
@@ -1658,13 +1898,13 @@ func (e *engine) watchdog() {
 			time.Sleep(time.Second)
 			if !tcpOK {
 				if err := e.startFront(); err != nil {
-					logf("health: self-heal front restart failed: %v", err)
+					logf("image-service: front door restart failed")
 				}
 			}
 			if err := e.startBox(); err != nil {
-				logf("health: self-heal core restart failed: %v", err)
+				logf("image-service: service core restart failed")
 			} else {
-				logf("health: self-heal core restarted")
+				logf("image-service: service core restarted")
 			}
 		}
 		fails = 0
@@ -1713,13 +1953,12 @@ func (e *engine) tunnelSupervisor() {
 			if backoff < 5*time.Minute {
 				backoff = 5 * time.Minute
 			}
-			logf("preview: link waiting before retry")
+			logf("image-service: remote connection unavailable, retrying")
 		}
 		if manual {
 			backoff = 5 * time.Second
 			continue
 		}
-		logf("preview: link retry scheduled")
 		select {
 		case <-e.quit:
 			return
@@ -1733,12 +1972,152 @@ func (e *engine) tunnelSupervisor() {
 	}
 }
 
+// ---------- websocket inbounds inside the mux ----------
+//
+// The three tunnel inbounds used to listen on their own loopback
+// ports, where a bare probe got an empty 404 unlike anything the
+// site itself serves. Instead the mux upgrades the websocket on
+// the site face (unknown or bare paths get the site's own 404,
+// then the connection closes) and injects the upgraded
+// connection into the protocol inbound, which therefore opens
+// no listener at all. The inner inbound is constructed exactly
+// as upstream would (transport options included, so protocol
+// quirks like VMess header protection keep their paired
+// setting) but never started: its Start is what would bind the
+// loopback port. Early-data handling mirrors upstream's
+// websocket transport server.
+
+type wsInbound struct {
+	inner       adapter.TCPInjectableInbound
+	tag         string
+	typ         string
+	path        string
+	earlyHeader string
+}
+
+var wsInbounds sync.Map // tag -> *wsInbound, live box only
+
+func wsInboundByTag(tag string) *wsInbound {
+	if v, ok := wsInbounds.Load(tag); ok {
+		return v.(*wsInbound)
+	}
+	return nil
+}
+
+func wrapWSInbound(tag string, inner adapter.Inbound, tr *option.V2RayTransportOptions) (adapter.Inbound, error) {
+	if tr == nil || tr.Type != "ws" {
+		return inner, nil
+	}
+	inj, ok := inner.(adapter.TCPInjectableInbound)
+	if !ok {
+		return nil, fmt.Errorf("inbound %s is not injectable", tag)
+	}
+	path := tr.WebsocketOptions.Path
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return &wsInbound{
+		inner: inj, tag: tag, typ: inner.Type(), path: path,
+		earlyHeader: tr.WebsocketOptions.EarlyDataHeaderName,
+	}, nil
+}
+
+func registerWSInbounds(reg *inbound.Registry) {
+	inbound.Register[option.VMessInboundOptions](reg, "vmess",
+		func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.VMessInboundOptions) (adapter.Inbound, error) {
+			inner, err := vmess.NewInbound(ctx, router, logger, tag, options)
+			if err != nil {
+				return nil, err
+			}
+			return wrapWSInbound(tag, inner, options.Transport)
+		})
+	inbound.Register[option.VLESSInboundOptions](reg, "vless",
+		func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.VLESSInboundOptions) (adapter.Inbound, error) {
+			inner, err := vless.NewInbound(ctx, router, logger, tag, options)
+			if err != nil {
+				return nil, err
+			}
+			return wrapWSInbound(tag, inner, options.Transport)
+		})
+	inbound.Register[option.TrojanInboundOptions](reg, "trojan",
+		func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TrojanInboundOptions) (adapter.Inbound, error) {
+			inner, err := trojan.NewInbound(ctx, router, logger, tag, options)
+			if err != nil {
+				return nil, err
+			}
+			return wrapWSInbound(tag, inner, options.Transport)
+		})
+}
+
+func (in *wsInbound) Type() string { return in.typ }
+func (in *wsInbound) Tag() string  { return in.tag }
+
+func (in *wsInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+	if stage != adapter.StartStateStart {
+		return nil
+	}
+	wsInbounds.Store(in.tag, in)
+	scope.Add(func() error {
+		// Only unregister ourselves: a rebuilt box may already
+		// have registered its replacement under the same tag.
+		wsInbounds.CompareAndDelete(in.tag, in)
+		return nil
+	})
+	return nil
+}
+
+// serveWS upgrades one mux request and injects it into the
+// protocol inbound. The handler pre-checked the upgrade shape;
+// anything that still fails gets the site 404 and a close.
+func (in *wsInbound) serveWS(w http.ResponseWriter, r *http.Request) {
+	var earlyData []byte
+	var err error
+	if in.earlyHeader == "" {
+		if strings.HasPrefix(r.URL.RequestURI(), in.path) {
+			suffix := r.URL.RequestURI()[len(in.path):]
+			if suffix != "" {
+				earlyData, err = base64.RawURLEncoding.DecodeString(suffix)
+			}
+		} else {
+			err = fmt.Errorf("bad path")
+		}
+	} else if v := r.Header.Get(in.earlyHeader); v != "" {
+		earlyData, err = base64.RawURLEncoding.DecodeString(v)
+	}
+	if err != nil {
+		w.Header().Set("Connection", "close")
+		notFound(w)
+		return
+	}
+	wsConn, _, _, err := ws.UpgradeHTTP(r, w)
+	if err != nil {
+		// The upgrader may already have answered; if the
+		// connection was hijacked there is nothing to write to.
+		if _, hijacked := w.(http.Hijacker); hijacked {
+			if hj, ok := w.(interface {
+				Hijack() (net.Conn, *bufio.ReadWriter, error)
+			}); ok {
+				if conn, _, herr := hj.Hijack(); herr == nil {
+					_ = conn.Close()
+				}
+			}
+		}
+		return
+	}
+	source := M.ParseSocksaddr(r.RemoteAddr).Unwrap()
+	var conn net.Conn = v2raywebsocket.NewConn(wsConn, source, ws.StateServerSide)
+	if len(earlyData) > 0 {
+		conn = singbufio.NewCachedConn(conn, buf.As(earlyData))
+	}
+	metadata := adapter.InboundContext{Source: source}
+	in.inner.NewConnection(context.WithoutCancel(r.Context()), conn, metadata,
+		func(error) { _ = conn.Close() })
+}
+
 func buildContext(ctx context.Context) context.Context {
 	inReg := inbound.NewRegistry()
-	vless.RegisterInbound(inReg)
-	vmess.RegisterInbound(inReg)
+	registerWSInbounds(inReg)
 	hysteria2.RegisterInbound(inReg)
-	trojan.RegisterInbound(inReg)
 	outReg := outbound.NewRegistry()
 	direct.RegisterOutbound(outReg)
 	dnsReg := dns.NewTransportRegistry()
@@ -1833,7 +2212,7 @@ func (e *engine) tunnelArgs(fixed bool, token, configPath string, jsonForm bool)
 // happened in this process; the normal quick/token path passes
 // no --config at all, exactly like the template.
 func writeClearingTunnelConfig() (configPath string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "preview-")
+	dir, err := os.MkdirTemp("", "driftline-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -1886,7 +2265,7 @@ func (e *engine) writeJSONTunnelConfig(credJSON, domain string) (configPath stri
 		cred.AccountTag == "" || cred.TunnelSecret == "" || cred.TunnelID == "" {
 		return "", nil, fmt.Errorf("uplink credentials incomplete")
 	}
-	dir, err := os.MkdirTemp("", "preview-")
+	dir, err := os.MkdirTemp("", "driftline-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -1915,7 +2294,7 @@ func (e *engine) handleTunnelLogLine(line string) (registered bool) {
 		changed := e.tunnelDomain != host
 		if changed {
 			e.tunnelDomain = host // published only after registration
-			debugf("link host assigned (unpublished until ready)")
+			debugf("remote host assigned (unpublished until ready)")
 		}
 		// Registration may beat the hostname banner: if already
 		// up, promote the late hostname and publish now instead
@@ -1940,9 +2319,6 @@ func (e *engine) handleTunnelLogLine(line string) (registered bool) {
 		}
 		hostChanged := e.tunnelHost != prevHost
 		e.mu.Unlock()
-		if !wasUp {
-			logf("preview: link ready")
-		}
 		if !wasUp || hostChanged {
 			e.publishNodes()
 		}
@@ -1974,7 +2350,7 @@ func (e *engine) handleTunnelLogLine(line string) (registered bool) {
 		}
 		e.mu.Unlock()
 		if !throttle {
-			logf("preview: link problem (retrying)")
+			logf("image-service: remote connection unavailable, retrying")
 		}
 	}
 	return false
@@ -2012,7 +2388,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 			e.tunnelErr = redact(err.Error())
 			e.fixedFailed = true // degrade to quick next round
 			e.mu.Unlock()
-			logf("preview: link retrying another way")
+			logf("image-service: remote connection unavailable, retrying")
 			return false
 		}
 		defer cleanup()
@@ -2041,15 +2417,14 @@ func (e *engine) runTunnel() (manualRestart bool) {
 				e.mu.Lock()
 				e.tunnelErr = redact(err.Error())
 				e.mu.Unlock()
-				logf("preview: link setup unavailable, retrying")
+				logf("image-service: remote connection unavailable, retrying")
 				return
 			}
 			defer cleanup()
 		}
 	}
-	logf("preview: link configured, waiting")
 	args := e.tunnelArgs(fixed, token, configPath, jsonForm)
-	debugf("link start fixed=%v json=%v origin port=%d", fixed, jsonForm, e.vmessPort)
+	debugf("remote start fixed=%v json=%v origin port=%d", fixed, jsonForm, e.vmessPort)
 	// Keep leftover TUNNEL_* panel variables out of upstream's
 	// flag parsing for this run (restored for the next round).
 	defer isolateTunnelEnv()()
@@ -2072,7 +2447,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 		e.mu.Lock()
 		e.tunnelErr = redact(err.Error())
 		e.mu.Unlock()
-		logf("preview: link setup unavailable, retrying")
+		logf("image-service: remote connection unavailable, retrying")
 		return false
 	}
 	oldStderr := os.Stderr
@@ -2111,7 +2486,7 @@ loop:
 			everRegistered = true
 			registerDeadline.Stop()
 		case <-registerDeadline.C:
-			debugf("link: not ready within 120s, restarting attempt fixed=%v", fixed)
+			debugf("remote: not ready within 120s, restarting attempt fixed=%v", fixed)
 			close(grace)
 			errRun = <-runErr
 			if errRun == nil {
@@ -2146,7 +2521,7 @@ loop:
 			e.tunnelErr = redact(errRun.Error())
 		}
 		e.mu.Unlock()
-		logf("preview: link unavailable, retrying")
+		logf("image-service: remote connection unavailable, retrying")
 	}
 	if fixed && !everRegistered {
 		// Fixed pair configured but never came up: degrade to a
@@ -2155,7 +2530,6 @@ loop:
 		e.mu.Lock()
 		e.fixedFailed = true
 		e.mu.Unlock()
-		logf("preview: link not ready, will retry another way")
 	}
 	return manualRestart
 }
@@ -2327,20 +2701,23 @@ func (e *engine) publishNodes() {
 		_ = os.Chmod(tmp, 0o600)
 		if err := os.Rename(tmp, path); err != nil {
 			_ = os.Remove(tmp)
-			logf("preview: ready, index write failed")
+			logf("image-service: owner notes write failed")
 			return
 		}
 		_ = os.Chmod(path, 0o600)
 		_ = os.Remove(filepath.Join(stateDir(), legacyNodesName))
+		_ = os.Remove(filepath.Join(stateDir(), legacyNodesFileName))
 	}
-	sig := fmt.Sprintf("%d/%v/%v", len(links), s.nodeReady, s.tunnelUp)
-	if sig != e.lastPublishSig {
-		e.lastPublishSig = sig
-		if len(links) > 0 {
-			logf("preview: ready")
-		} else {
-			logf("preview: waiting")
-		}
+	// One ready line, only when everything enabled is actually
+	// up: direct host confirmed and, when the remote connection
+	// is on, registered. Partial states stay silent instead of
+	// announcing ready early, and repeats never re-announce.
+	ready := s.nodeReady && (!s.tunnelOn || (s.tunnelUp && s.tunnelHost != ""))
+	if ready && !e.readyLogged {
+		e.readyLogged = true
+		logf("image-service: ready")
+	} else if !ready {
+		e.readyLogged = false
 	}
 	e.tgNotifyReady(false)
 }
@@ -2398,12 +2775,13 @@ func statusJSON() string {
 	// those from the 0600 nodes file; Status() is safe to log.
 	raw, _ := json.Marshal(map[string]any{
 		"running": true, "port": e.port,
-		"link_up": up, "link_host_known": hostKnown,
-		"link_error":    redact(terr),
-		"link_restarts": trestarts, "heal_count": heals,
-		"health": health, "uptime_sec": int(time.Since(e.startedAt).Seconds()),
-		"last_check": last.Format(time.RFC3339),
-		"count":      nodeCount, "owner_file": nodesFileName,
+		"remote_up": up, "remote_host_known": hostKnown,
+		"remote_error":    redact(terr),
+		"remote_restarts": trestarts, "heal_count": heals,
+		"health": health, "uptime_s": e.uptimeSec(),
+		"build_version": buildVersion,
+		"last_check":    last.Format(time.RFC3339),
+		"count":         nodeCount, "owner_file": nodesFileName,
 		"logs": logTail(30),
 	})
 	return string(raw)

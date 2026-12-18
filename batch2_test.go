@@ -76,7 +76,7 @@ func TestTruncatedStatePreservedNotSilent(t *testing.T) {
 	if err != nil || !bytes.Equal(kept, truncated) {
 		t.Fatalf("backup must hold the original damaged bytes")
 	}
-	if !logRingHas("saved state unreadable") {
+	if !logRingHas("saved data unreadable") {
 		t.Fatalf("damage must be announced in the log")
 	}
 	// The new state is healthy and stable on the next load.
@@ -140,7 +140,7 @@ func TestPartialStateBackup(t *testing.T) {
 	if got := badFiles(t, dir, stateFileName); len(got) != 1 {
 		t.Fatalf("partial damage must keep a backup copy: %v", got)
 	}
-	if !logRingHas("saved state incomplete") {
+	if !logRingHas("saved data incomplete") {
 		t.Fatalf("partial damage must be announced")
 	}
 }

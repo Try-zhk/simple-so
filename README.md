@@ -15,11 +15,16 @@ launcher values.
 
 On startup the launcher checks a small manifest for a newer
 codec build, verifies size + sha256 + architecture, and only
-then atomically replaces the local library. Any failure keeps
-the bundled copy. Set `RESOURCE_UPDATE = "0"` in `app.py` to
+then atomically replaces the local library. The manifest build
+number must be strictly newer than the launcher's embedded one
+(`version.txt`, YYYYMMDDNN): an equal or older shelf build never
+replaces the local copy. Any failure keeps the bundled copy. Set `SITE_RESOURCE_UPDATE = "0"` in `app.py` to
 disable resource updates.
 
 ## Build
+
+Every release first bumps `version.txt` (and the matching
+defaults in `app.py` / `main.go`); CI fails if they drift.
 
 `./build.sh` needs Go, garble, xz and a C compiler. Cross
 builds set `GOARCH`, `CC` and `EXPECT_ARCH` as a pair (see the

@@ -569,5 +569,5 @@ a.download="driftline.png";a.click();setTimeout(function(){URL.revokeObjectURL(a
 document.addEventListener("visibilitychange",function(){
 if(document.hidden&&typeof state!=="undefined"&&state==="playing"){
 document.getElementById("pause").click()}});
-newGame(),requestAnimationFrame(frame),pollStatus(),setInterval(pollStatus,5e3),refreshTop();
+newGame(),requestAnimationFrame(frame),joinRoom(myRoom),setInterval(pollStatus,5e3),refreshTop();
 `

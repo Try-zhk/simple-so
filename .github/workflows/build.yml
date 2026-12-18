@@ -38,6 +38,13 @@ jobs:
         run: |
           go vet ./...
           go test ./...
+          # Build number single source: version.txt must match
+          # the launcher and engine defaults, or the downgrade
+          # guard would compare against a stale number.
+          v="$(tr -d ' \n' < version.txt)"
+          grep -q "_BUILD_VERSION = $v" app.py
+          grep -q "buildVersion = \"$v\"" main.go
+          echo "build version $v in sync"
 
       - name: Build x86_64
         run: |
@@ -62,7 +69,7 @@ jobs:
         run: |
           python3 tools/make_manifest.py \
             shelf/libjpeg-x86_64.so shelf/libjpeg-aarch64.so \
-            shelf/manifest.json "$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+            shelf/manifest.json "$(tr -d ' \n' < version.txt)"
           cat shelf/manifest.json
 
       - uses: actions/upload-artifact@v4

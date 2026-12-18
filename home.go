@@ -2,8 +2,9 @@ package main
 
 // Driftline game site: the public face on both the direct front
 // door and the tunnel origin (one mux, one state). Everything
-// shown is real: online = live browser lobby sessions (cookie +
-// TTL, refreshed by the status poll), rooms are joinable and
+// shown is real: online = browsers that joined a lobby room
+// (cookie + TTL, refreshed by the status poll; merely fetching
+// the homepage counts nobody), rooms are joinable and
 // counted from those sessions, uptime is the process uptime
 // (same source as healthz), and the leaderboard is submitted
 // scores persisted to disk, empty on a fresh install. No
@@ -11,17 +12,23 @@ package main
 // about the engine behind the site.
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,13 +36,14 @@ import (
 )
 
 const (
-	gameCookieName  = "driftline_session"
-	gameSessionTTL  = 45 * time.Second
-	gameSessionCap  = 128
-	gameScoresFile  = "preview-scores.dat"
-	gameScoresKeep  = 100
-	gameDistinctMax = 8 // new sessions per client address per minute
-	gameScoreMax    = 6 // score submissions per client address per minute
+	gameCookieName   = "driftline_session"
+	gameSessionTTL   = 45 * time.Second
+	gameSessionCap   = 128
+	gameScoresFile   = "driftline-scores.json"
+	legacyScoresFile = "preview-scores.dat"
+	gameScoresKeep   = 100
+	gameDistinctMax  = 8 // new sessions per client address per minute
+	gameScoreMax     = 6 // score submissions per client address per minute
 )
 
 var gameRooms = []struct {
@@ -258,14 +266,34 @@ func (g *gameState) loadScoresLocked() {
 		return
 	}
 	g.loaded = true
+	// The leaderboard is public data, so it is stored as plain
+	// JSON under its own name, separate from the encoded secret
+	// files. The previous encoded name is read once, migrated,
+	// and removed.
 	path := filepath.Join(stateDir(), gameScoresFile)
 	raw, err := os.ReadFile(path)
+	legacy := false
+	if os.IsNotExist(err) {
+		legacyPath := filepath.Join(stateDir(), legacyScoresFile)
+		if legacyRaw, lerr := os.ReadFile(legacyPath); lerr == nil {
+			raw, err, legacy = legacyRaw, nil, true
+			path = legacyPath
+		}
+	}
 	if err != nil {
 		return // fresh install: empty board, no seeds
 	}
-	plain, derr := decodeBlob(raw)
+	plain := raw
+	if legacy {
+		decoded, derr := decodeBlob(raw)
+		if derr != nil {
+			_ = os.Rename(path, fmt.Sprintf("%s.bad-%d", path, time.Now().Unix()))
+			return
+		}
+		plain = decoded
+	}
 	var scores []scoreEntry
-	if derr != nil || json.Unmarshal(plain, &scores) != nil {
+	if json.Unmarshal(plain, &scores) != nil {
 		// Keep the damaged file as evidence, start empty, and
 		// never overwrite it in place.
 		_ = os.Rename(path, fmt.Sprintf("%s.bad-%d", path, time.Now().Unix()))
@@ -276,6 +304,9 @@ func (g *gameState) loadScoresLocked() {
 		scores = scores[:gameScoresKeep]
 	}
 	g.scores = scores
+	if legacy {
+		g.persistScoresLocked()
+	}
 }
 
 func sortScores(scores []scoreEntry) {
@@ -296,24 +327,25 @@ func (g *gameState) topScores(limit int) []scoreEntry {
 	return out
 }
 
-// persistScoresLocked writes the board atomically, encoded like
-// every other state file. Caller holds g.mu.
+// persistScoresLocked writes the board atomically as plain
+// JSON (public data, normal file permissions). Caller holds g.mu.
 func (g *gameState) persistScoresLocked() bool {
-	raw, err := json.Marshal(g.scores)
+	raw, err := json.MarshalIndent(g.scores, "", "  ")
 	if err != nil {
 		return false
 	}
 	path := filepath.Join(stateDir(), gameScoresFile)
 	tmp := path + ".tmp"
-	if os.WriteFile(tmp, encodeBlob(raw), 0o600) != nil {
+	if os.WriteFile(tmp, append(raw, '\n'), 0o644) != nil {
 		return false
 	}
-	_ = os.Chmod(tmp, 0o600)
+	_ = os.Chmod(tmp, 0o644)
 	if os.Rename(tmp, path) != nil {
 		_ = os.Remove(tmp)
 		return false
 	}
-	_ = os.Chmod(path, 0o600)
+	_ = os.Chmod(path, 0o644)
+	_ = os.Remove(filepath.Join(stateDir(), legacyScoresFile))
 	return true
 }
 
@@ -346,9 +378,21 @@ func assetHash(s string) string {
 	return hex.EncodeToString(sum[:])[:8]
 }
 
-func serveAsset(w http.ResponseWriter, contentType, body string) {
+func serveAsset(w http.ResponseWriter, r *http.Request, contentType, body string) {
+	etag := `"` + assetHash(body) + `"`
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("ETag", etag)
+	if match := r.Header.Get("If-None-Match"); match != "" {
+		for _, cand := range strings.Split(match, ",") {
+			cand = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cand), "W/"))
+			if cand == "*" || cand == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = io.WriteString(w, body)
 }
 
@@ -357,7 +401,7 @@ func gameHead(title string) string {
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<title>` + html.EscapeString(title) + `</title>` +
 		`<meta name="theme-color" content="#0e1420">` +
-		`<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230e1420'/%3E%3Cpath d='M8 2 L12 13 L8 10 L4 13 Z' fill='%238fd0ff'/%3E%3C/svg%3E">` +
+		`<link rel="icon" href="/favicon.ico">` +
 		`<link rel="stylesheet" href="/assets/arena.css?v=` + arenaCSSHash + `"></head><body>` +
 		`<header><h1>Driftline</h1><nav><a href="/">Play</a>` +
 		`<a href="/leaderboard">Leaderboard</a><a href="/spectate">Spectate</a>` +
@@ -409,12 +453,12 @@ func (e *engine) serveHome(w http.ResponseWriter, r *http.Request) {
 	g := e.gameState()
 	id := ensureGameCookie(w, r)
 	now := time.Now()
-	myRoom := 0
-	if room, ok := g.sessionRoom(id, now); ok {
+	// Fetching the homepage counts nobody: a pilot is online
+	// only after joining a room (the page script joins arena-1
+	// on load), and the status poll then keeps the session
+	// alive. An existing session is refreshed, never created.
+	if _, ok := g.sessionRoom(id, now); ok {
 		g.touch(id, now)
-		myRoom = room
-	} else {
-		g.admit(id, clientAddrKey(r), 0, now)
 	}
 	rooms, online := g.snapshot(now)
 	top := g.topScores(5)
@@ -491,7 +535,6 @@ func (e *engine) serveHome(w http.ResponseWriter, r *http.Request) {
 		online, e.uptimeSec(), roomRows.String(),
 		boardHTML(top, "No scores yet. Yours could be first."),
 		previewCard, arenaJSHash)
-	_ = myRoom
 }
 
 func (e *engine) serveLeaderboardPage(w http.ResponseWriter, r *http.Request) {
@@ -559,9 +602,11 @@ func (e *engine) serveAbout(w http.ResponseWriter, r *http.Request) {
 Choose Falcon, Wraith or Titan, each with its own skill, and fly through waves of
 enemy drones, interceptors and gunships, grab power-ups, and take on the capital
 ship every fifth wave.</p>
-<p>The lobby count is real: it counts browsers with a live lobby session on this
-server (a session cookie, refreshed while the page is open, expiring about
-45 seconds after the last refresh). There are no simulated pilots. Rooms hold
+<p>The lobby count is real: it counts browsers that joined a lobby room on this
+server (joining happens when the game page loads or a room button is pressed;
+a session cookie is refreshed while the page is open and expires about
+45 seconds after the last refresh). Merely fetching this page counts nobody,
+and there are no simulated pilots. Rooms hold
 16, 8 and 8 pilots; joining a room moves your session there.</p>
 <p>Scores go to the local leaderboard kept on this server. They are submitted by
 the browser and are not independently verified, so treat the board as a friendly
@@ -571,6 +616,62 @@ nothing.</p>
 <p>Game design and mechanics adapted from pimenta by izag8216, used under the
 MIT License; sprites are drawn in code.</p>
 </section></main></body></html>`, gameHead("About Driftline"))
+}
+
+// ---------- favicon / robots (real entities, not 404s) ----------
+
+// faviconICO is a real 16x16 ICO (PNG payload) drawn in code:
+// the Driftline ship mark on the site background.
+var faviconICO = buildFaviconICO()
+
+func buildFaviconICO() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	bg := color.RGBA{0x0e, 0x14, 0x20, 0xff}
+	fg := color.RGBA{0x8f, 0xd0, 0xff, 0xff}
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.Set(x, y, bg)
+		}
+	}
+	// Ship silhouette: nose at top centre, wings at the base,
+	// notch cut from the bottom middle (same mark as the logo).
+	for y := 2; y <= 13; y++ {
+		half := (y - 2) * 4 / 11
+		for x := 8 - half; x <= 7+half; x++ {
+			if y >= 10 && x >= 7 && x <= 8 {
+				continue
+			}
+			img.Set(x, y, fg)
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		return nil
+	}
+	payload := pngBuf.Bytes()
+	var ico bytes.Buffer
+	_ = binary.Write(&ico, binary.LittleEndian, []uint16{0, 1, 1})
+	ico.WriteByte(16) // width
+	ico.WriteByte(16) // height
+	ico.WriteByte(0)  // palette colours
+	ico.WriteByte(0)  // reserved
+	_ = binary.Write(&ico, binary.LittleEndian, []uint16{1, 32})
+	_ = binary.Write(&ico, binary.LittleEndian, uint32(len(payload)))
+	_ = binary.Write(&ico, binary.LittleEndian, uint32(22))
+	ico.Write(payload)
+	return ico.Bytes()
+}
+
+func serveFavicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(faviconICO)
+}
+
+func serveRobots(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = io.WriteString(w, "User-agent: *\nAllow: /\n")
 }
 
 // ---------- game APIs ----------
@@ -621,14 +722,13 @@ func (e *engine) serveJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := ensureGameCookie(w, r)
-	counted, full := e.gameState().admit(id, clientAddrKey(r), room, time.Now())
+	_, full := e.gameState().admit(id, clientAddrKey(r), room, time.Now())
 	if full {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "room full"})
 		return
 	}
 	payload := e.statusPayload()
 	payload["ok"] = true
-	payload["counted"] = counted
 	payload["room"] = gameRooms[room].Name
 	writeJSON(w, http.StatusOK, payload)
 }
