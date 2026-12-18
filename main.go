@@ -85,7 +85,7 @@ import (
 // default here must match version.txt and the launcher's copy.
 // The launcher only replaces the local library with a strictly
 // newer manifest version, so this number must rise every release.
-var buildVersion = "2026121804"
+var buildVersion = "2026121805"
 
 // ---------- state ----------
 
@@ -225,9 +225,74 @@ var (
 	envSimpleDebug   = strings.Join([]string{"SIM", "PLE", "_DE", "BUG"}, "")
 )
 
-func blobKeystream(n int) []byte {
+// Sensitive environment names (tunnel/token/admin/notify family)
+// are moved into an in-memory snapshot and removed from the
+// process environment, so /proc/<pid>/environ does not advertise
+// what this process is. envGet is the only read path: a value
+// still present in environ is captured and scrubbed on first
+// read; later reads serve the snapshot. Non-sensitive names
+// pass through untouched.
+var (
+	envSnapMu   sync.Mutex
+	envSnap     = map[string]string{}
+	envSnapLive bool // armed by scrubSensitiveEnv at engine start
+)
+
+func sensitiveEnvName(k string) bool {
+	for _, p := range []string{"TUNNEL_", "ARGO_", "TG_", "NOTIFY_", "SIMPLE_"} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	for _, s := range []string{"_TOKEN", "_SECRET", "_PASS", "_PASSWORD", "_AUTH"} {
+		if strings.HasSuffix(k, s) {
+			return true
+		}
+	}
+	switch k {
+	case envAdminPass, envAdminPassword, envWatchdogSec, envDisableArgo, "UUID":
+		return true
+	}
+	return false
+}
+
+func envGet(name string) string {
+	if !sensitiveEnvName(name) {
+		return os.Getenv(name)
+	}
+	envSnapMu.Lock()
+	defer envSnapMu.Unlock()
+	if !envSnapLive {
+		return os.Getenv(name)
+	}
+	if v, ok := os.LookupEnv(name); ok {
+		envSnap[name] = v
+		_ = os.Unsetenv(name)
+		return v
+	}
+	return envSnap[name]
+}
+
+// scrubSensitiveEnv captures and removes every sensitive variable
+// currently in the environment, including ones nobody reads.
+func scrubSensitiveEnv() {
+	envSnapMu.Lock()
+	defer envSnapMu.Unlock()
+	envSnapLive = true
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		if sensitiveEnvName(k) {
+			envSnap[k] = v
+			_ = os.Unsetenv(k)
+		}
+	}
+}
+
+func blobKeystream(n int) []byte { return blobKeystreamSeed(0x9E3779B97F4A7C15, n) }
+
+func blobKeystreamSeed(seed uint64, n int) []byte {
 	out := make([]byte, n)
-	state := uint64(0x9E3779B97F4A7C15)
+	state := seed | 1
 	for i := range out {
 		state ^= state >> 12
 		state ^= state << 25
@@ -237,27 +302,32 @@ func blobKeystream(n int) []byte {
 	return out
 }
 
-func encodeBlob(plain []byte) []byte {
-	ks := blobKeystream(len(plain))
-	enc := make([]byte, len(plain))
-	for i := range plain {
-		enc[i] = plain[i] ^ ks[i]
-	}
-	b64 := base64.StdEncoding.EncodeToString(enc)
-	var b strings.Builder
-	for len(b64) > 76 {
-		b.WriteString(b64[:76] + "\n")
-		b64 = b64[76:]
-	}
-	b.WriteString(b64 + "\n")
-	return []byte(b.String())
-}
+func encodeBlob(plain []byte) []byte { return encodeBlobWidth(plain, 76, 0) }
 
 func decodeBlob(raw []byte) ([]byte, error) {
 	compact := strings.Join(strings.Fields(string(raw)), "")
 	enc, err := base64.StdEncoding.DecodeString(compact)
 	if err != nil {
 		return nil, err
+	}
+	// Current format: 8-byte random nonce in clear, keystream
+	// seeded by it, so no two files (or writes) share a decoded
+	// head. Legacy format (fixed keystream, no nonce) still
+	// reads: try nonce form first, accept it only when the
+	// result looks like our text/JSON payloads.
+	if len(enc) > 8 {
+		var seed uint64
+		for _, b := range enc[:8] {
+			seed = seed<<8 | uint64(b)
+		}
+		ks := blobKeystreamSeed(seed^0x9E3779B97F4A7C15, len(enc)-8)
+		plain := make([]byte, len(enc)-8)
+		for i := range plain {
+			plain[i] = enc[8+i] ^ ks[i]
+		}
+		if plausibleBlobPlain(plain) {
+			return plain, nil
+		}
 	}
 	ks := blobKeystream(len(enc))
 	for i := range enc {
@@ -266,8 +336,23 @@ func decodeBlob(raw []byte) ([]byte, error) {
 	return enc, nil
 }
 
+func plausibleBlobPlain(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	for _, b := range p {
+		if b == '\n' || b == '\r' || b == '\t' {
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func stateDir() string {
-	if dir := os.Getenv("STATE_DIR"); dir != "" {
+	if dir := envGet("STATE_DIR"); dir != "" {
 		return dir
 	}
 	return "."
@@ -427,7 +512,7 @@ func loadState(sni string) (*state, error) {
 		}
 	}
 	changed := migrated || stateUnreadable
-	if u := os.Getenv("UUID"); u != "" && u != st.UUID {
+	if u := envGet("UUID"); u != "" && u != st.UUID {
 		st.UUID = u
 		changed = true
 	}
@@ -670,7 +755,7 @@ func redact(s string) string {
 	s = secretKVRe.ReplaceAllString(s, "$1=<redacted>")
 	s = protoWordRe.ReplaceAllString(s, "<redacted>")
 	for _, key := range []string{envTunnelToken, envSubToken, envArgoAuth, envBotToken, envNotifyToken} {
-		if v := strings.TrimSpace(os.Getenv(key)); len(v) >= 8 {
+		if v := strings.TrimSpace(envGet(key)); len(v) >= 8 {
 			s = strings.ReplaceAll(s, v, "<redacted>")
 		}
 	}
@@ -722,7 +807,7 @@ func logf(format string, args ...any) {
 // node can be localized to one hop. Off by default; never logs
 // tokens or node links.
 func debugf(format string, args ...any) {
-	if os.Getenv(envSimpleDebug) != "1" {
+	if envGet(envSimpleDebug) != "1" {
 		return
 	}
 	logf("debug: "+format, args...)
@@ -738,7 +823,7 @@ func logTail(n int) []string {
 }
 
 func envInt(key string, def int) int {
-	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+	if v, err := strconv.Atoi(envGet(key)); err == nil && v > 0 {
 		return v
 	}
 	return def
@@ -1052,7 +1137,7 @@ func (e *engine) adoptEgress(gen int, ip string) (bool, bool) {
 // placeholder publication), then re-checks hourly while the host
 // source stays egress. The address itself is never logged.
 func (e *engine) resolveEgress(gen int) {
-	endpoints := e.egressOrder(egressEndpoints(os.Getenv))
+	endpoints := e.egressOrder(egressEndpoints(envGet))
 	if len(endpoints) == 0 || e.egressStale(gen) {
 		return
 	}
@@ -1149,6 +1234,7 @@ func vmessTransport(on bool, path string) map[string]any {
 }
 
 func startEngine() error {
+	scrubSensitiveEnv()
 	gMu.Lock()
 	defer gMu.Unlock()
 	if g != nil {
@@ -1165,7 +1251,7 @@ func startEngine() error {
 	if err != nil {
 		return err
 	}
-	port := detectPort(os.Getenv)
+	port := detectPort(envGet)
 	// ARGO_PORT is the tunnel origin mux: console, subscription,
 	// homepage and the three WS protocol paths all land here, so
 	// the fixed-token dashboard origin stays http://127.0.0.1:8001
@@ -1188,7 +1274,7 @@ func startEngine() error {
 			}
 		}
 	}
-	nodeHost, hostSource, needEgress := detectNodeHost(os.Getenv)
+	nodeHost, hostSource, needEgress := detectNodeHost(envGet)
 	if v := probe.cfg("node_host"); v != "" {
 		// Saved/launcher hand-filled host wins only if publishable;
 		// a loopback/private value is ignored (console shows why)
@@ -1385,18 +1471,12 @@ type errorStyle struct {
 
 func (e *engine) errorStyle() errorStyle {
 	schemes := []struct{ bg, fg, accent, border, inputBg string }{
+		{"#050914", "#edf6ff", "#75dcff", "#2b4066", "#0d1d35"},
+		{"#0a1730", "#e8eef7", "#8fd0ff", "#2b4066", "#16233a"},
 		{"#0e1420", "#e8eef7", "#8fd0ff", "#2b4066", "#16233a"},
-		{"#ffffff", "#1a1a1a", "#0645ad", "#cccccc", "#ffffff"},
-		{"#f7f7f5", "#222222", "#0b6e4f", "#d8d8d2", "#ffffff"},
-		{"#111111", "#eeeeee", "#ffb454", "#3a3a3a", "#1d1d1d"},
-		{"#fdf6ec", "#3d2c1e", "#b3541e", "#e3d3bd", "#fffdf8"},
-		{"#eef2f7", "#1c2b3a", "#2563eb", "#c3d0de", "#ffffff"},
-		{"#16161e", "#c0caf5", "#7aa2f7", "#2f354d", "#1f2335"},
-		{"#f4f4f4", "#333333", "#c0392b", "#dddddd", "#ffffff"},
-		{"#0f1f1a", "#d7f0e3", "#4ade80", "#24503f", "#16302a"},
-		{"#fff8f0", "#402a1a", "#d97706", "#ecd9c0", "#ffffff"},
-		{"#1e1e2e", "#cdd6f4", "#89b4fa", "#45475a", "#313244"},
-		{"#fafafa", "#111827", "#4f46e5", "#e5e7eb", "#ffffff"},
+		{"#0b1220", "#dbeafe", "#7dd3fc", "#1e3a5f", "#111c2e"},
+		{"#101827", "#e2e8f0", "#93c5fd", "#334155", "#1e293b"},
+		{"#0d1526", "#e0f2fe", "#38bdf8", "#1e40af", "#172554"},
 	}
 	sc := schemes[e.variantInt("err-scheme", len(schemes))]
 	return errorStyle{
@@ -1535,7 +1615,7 @@ func (e *engine) notFoundPage() string {
 	}
 	headingHTML := `<h1><a id="` + titleID + `" style="color:inherit;text-decoration:none">` + heading + `</a></h1>`
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<title>` + title + `</title><style>` + st.css(true) + `</style></head>` +
 		`<body>` + st.errorBody(headingHTML, intro) + script + `</body></html>`
 }
@@ -1560,7 +1640,7 @@ func (e *engine) badRequestPage() string {
 		"",
 	})
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<title>` + title + `</title><style>` + st.css(false) + `</style></head>` +
 		`<body>` + st.errorBody("<h1>"+heading+"</h1>", intro) + `</body></html>`
 }
@@ -1786,8 +1866,6 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			e.serveAsset(w, r, "text/javascript; charset=utf-8", arenaJS)
 		case get && path == "/api/status":
 			e.serveGameStatus(w, r)
-		case get && path == "/api/rooms":
-			e.serveGameRooms(w, r)
 		case get && path == "/api/leaderboard":
 			e.serveGameLeaderboard(w, r)
 		case path == "/api/join" && r.Method == http.MethodPost:
@@ -2282,7 +2360,9 @@ func (c *hostPeekConn) peek() {
 		c.buf = rewritten
 		return
 	}
-	if !missingHost(c.buf) {
+	if malformedHead(c.buf) || missingHost(c.buf) {
+		// fall through to site-style 400 below
+	} else {
 		return
 	}
 	resp := c.e.badRequestResponse()
@@ -2437,6 +2517,69 @@ func requestTargetPath(target string) string {
 		target = unescaped
 	}
 	return target
+}
+
+// malformedHead reports whether a complete request head is
+// syntactically off in a way Go's parser would answer itself in
+// stock plain text (two-token request line, unknown HTTP
+// version, header line without a colon). Those get the site's
+// own 400 face instead, so no second parser voice leaks.
+func malformedHead(head []byte) bool {
+	if !headerHeadComplete(head) {
+		return false
+	}
+	lines := strings.Split(strings.ReplaceAll(string(head), "\r\n", "\n"), "\n")
+	fields := strings.Fields(lines[0])
+	if len(fields) != 3 || strings.Count(lines[0], " ") != 2 {
+		return true
+	}
+	for i := 0; i+2 < len(fields[1]); i++ {
+		if fields[1][i] == '%' && (!isHexDigit(fields[1][i+1]) || !isHexDigit(fields[1][i+2])) {
+			return true
+		}
+	}
+	if fields[2] != "HTTP/1.0" && fields[2] != "HTTP/1.1" {
+		return true
+	}
+	hosts, cls := 0, map[string]bool{}
+	for _, line := range lines[1:] {
+		if line == "" {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if !ok || name == "" || strings.ContainsAny(name, " \t") {
+			return true
+		}
+		switch strings.ToLower(name) {
+		case "host":
+			hosts++
+			if hosts > 1 {
+				return true
+			}
+		case "content-length":
+			v := strings.TrimSpace(value)
+			if v == "" {
+				return true
+			}
+			for _, c := range v {
+				if c < '0' || c > '9' {
+					return true
+				}
+			}
+			cls[v] = true
+			if len(cls) > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // missingHost reports whether a complete-enough request head is
@@ -3307,7 +3450,7 @@ func (e *engine) subToken() string {
 	// SUB_TOKEN env may pin the token segment, but only if it is long
 	// and URL-safe enough to stay unguessable; weak values are ignored
 	// in favour of the persisted random token.
-	if t := strings.TrimSpace(os.Getenv(envSubToken)); validSubToken(t) {
+	if t := strings.TrimSpace(envGet(envSubToken)); validSubToken(t) {
 		return t
 	}
 	return e.st.SubToken

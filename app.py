@@ -117,7 +117,7 @@ def _stable_pick(domain, options):
 def _log_prefix():
     return _stable_pick(
         "logprefix",
-        ["site", "web", "app", "srv", "home", "portal", "www", "host"])
+        ["site", "web", "home", "portal", "www", "host"])
 
 
 def _outbound_ua():
@@ -316,7 +316,7 @@ def _write_launcher_config():
 # launcher file bring the service up.
 
 # Build number (YYYYMMDDNN); must match version.txt / the codec.
-_BUILD_VERSION = 2026121804
+_BUILD_VERSION = 2026121805
 
 
 def _parse_version(value):
@@ -463,7 +463,7 @@ def _status_line(status):
         ("running", "running, degraded", "not running"),
         ("up", "up, degraded", "down"),
         ("online", "online, degraded", "offline"),
-        ("ready", "ready, degraded", "stopped"),
+        ("serving", "serving, degraded", "stopped"),
     ])
     if not status.get("running"):
         return "%s: %s" % (_log_prefix(), down)

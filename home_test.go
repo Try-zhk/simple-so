@@ -264,7 +264,7 @@ func TestGamePublicSurfaceClean(t *testing.T) {
 	e := testEngine()
 	h := e.handler()
 	paths := []string{"/", "/leaderboard", "/spectate", "/image-preview", "/about",
-		"/assets/arena.css", "/assets/arena.js", "/api/status", "/api/rooms", "/api/leaderboard"}
+		"/assets/arena.css", "/assets/arena.js", "/api/status", "/api/leaderboard"}
 	words := []string{"vless", "vmess", "trojan", "hysteria", "reality", "argo",
 		"tunnel", "cloudflare", "trycloudflare", "sing-box", "subscription",
 		"console", "admin", "uuid", "token", "password", "zhkarc", "zhkare"}

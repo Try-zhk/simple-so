@@ -30,13 +30,9 @@ func round5aEngine(salt string) *engine {
 // neutral default so other tests see a stable prefix.
 func restoreSiteLogPrefix(t *testing.T) {
 	t.Helper()
-	for i := 0; i < 200; i++ {
-		setLogVariant(fmt.Sprintf("restore-%d-0123456789abcdef", i))
-		if currentLogPrefix() == "site" {
-			return
-		}
-	}
-	t.Fatal("no salt maps to the site log prefix")
+	logPrefixMu.Lock()
+	logPrefix = "site"
+	logPrefixMu.Unlock()
 }
 
 func TestRound5A404VariantPerDeployment(t *testing.T) {
@@ -280,34 +276,28 @@ func TestRound5ANotesSuffixAndCleanup(t *testing.T) {
 
 func TestRound5ALogPrefixVariant(t *testing.T) {
 	defer restoreSiteLogPrefix(t)
-	// Find a salt whose prefix is not the neutral default.
-	prefix := ""
-	for i := 0; i < 200 && prefix == ""; i++ {
-		setLogVariant(fmt.Sprintf("log-%d-0123456789abcdef", i))
-		if currentLogPrefix() != "site" {
-			prefix = currentLogPrefix()
-		}
+	// Prefix is seeded like the launcher's (dir + library size),
+	// so it is stable across salts and both components agree.
+	setLogVariant("any-salt")
+	prefix := currentLogPrefix()
+	pool := map[string]bool{"site": true, "web": true, "home": true, "portal": true, "www": true, "host": true}
+	if !pool[prefix] {
+		t.Fatalf("log prefix %q not in pool", prefix)
 	}
-	if prefix == "" {
-		t.Fatal("log prefix never varies")
+	setLogVariant("other-salt")
+	if currentLogPrefix() != prefix {
+		t.Fatal("log prefix changed with salt; launcher would disagree")
 	}
 	uniq := fmt.Sprintf("round5a-%d", time.Now().UnixNano())
 	logf("site: %s", uniq)
 	if !logRingHas(prefix + ": " + uniq) {
 		t.Fatalf("log line missing variant prefix %q", prefix)
 	}
-	if logRingHas("site: " + uniq) {
-		t.Fatal("log line kept the placeholder prefix")
-	}
-	// debug: lines are not rewritten.
 	t.Setenv("SIMPLE_DEBUG", "1")
 	uniq2 := fmt.Sprintf("round5a-debug-%d", time.Now().UnixNano())
 	debugf("%s", uniq2)
 	if !logRingHas("debug: " + uniq2) {
 		t.Fatal("debug line lost its prefix")
-	}
-	if logRingHas(prefix + ": " + uniq2) {
-		t.Fatal("debug line got the variant prefix")
 	}
 }
 

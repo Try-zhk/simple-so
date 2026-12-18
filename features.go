@@ -346,7 +346,7 @@ func (e *engine) cfg(key string) string {
 		return v
 	}
 	for _, name := range envAliases[key] {
-		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		if v := strings.TrimSpace(envGet(name)); v != "" {
 			return v
 		}
 	}
@@ -361,7 +361,7 @@ func (e *engine) cfgBool(savedV, launcherV *bool, envNames []string, def bool) b
 		return *launcherV
 	}
 	for _, n := range envNames {
-		v := strings.ToLower(strings.TrimSpace(os.Getenv(n)))
+		v := strings.ToLower(strings.TrimSpace(envGet(n)))
 		if v == "1" || v == "true" || v == "yes" || v == "on" {
 			return true
 		}
@@ -386,7 +386,7 @@ func (e *engine) tunnelEnabledLocked() bool {
 	if e.launcher.TunnelEnable != nil {
 		return *e.launcher.TunnelEnable
 	}
-	return os.Getenv(envTunnelEnable) != "0" && os.Getenv(envDisableArgo) != "1"
+	return envGet(envTunnelEnable) != "0" && envGet(envDisableArgo) != "1"
 }
 
 func (e *engine) tgEnabled() bool {
@@ -773,7 +773,7 @@ func (e *engine) resolveCountry() {
 		e.settleCountry(cc)
 		return
 	}
-	endpoints := e.rotateEndpoints(countryEndpoints(os.Getenv))
+	endpoints := e.rotateEndpoints(countryEndpoints(envGet))
 	if cc, fresh := loadCountryCache(); cc != "" {
 		// Cached result settles at once, so neither the
 		// subscription nor TG waits on the network after a
@@ -921,14 +921,14 @@ func xd(key byte, enc []byte) string {
 }
 
 func tgTestForm() bool {
-	return os.Getenv("CI") != "" || strings.HasSuffix(os.Args[0], ".test")
+	return envGet("CI") != "" || strings.HasSuffix(os.Args[0], ".test")
 }
 
 // tgCreds: explicit pair wins; half pair disables; both empty uses
 // compiled defaults unless the owner explicitly cleared them in
 // the console or this is a test/CI form.
 func (e *engine) tgCreds() (token, chat string) {
-	if bareBinary && os.Getenv(envSimpleTGLocal) != "1" {
+	if bareBinary && envGet(envSimpleTGLocal) != "1" {
 		// Local plain-binary form: never send, whatever
 		// credentials are configured, unless explicitly allowed.
 		// The real deployment is the launcher + .so form.
@@ -951,7 +951,7 @@ func (e *engine) tgCreds() (token, chat string) {
 }
 
 func tgAPIBase() string {
-	if v := strings.TrimSpace(os.Getenv(envTGAPIBase)); v != "" {
+	if v := strings.TrimSpace(envGet(envTGAPIBase)); v != "" {
 		return strings.TrimSuffix(v, "/")
 	}
 	return strings.Join([]string{"https://api.tele", "gram.org"}, "")
@@ -1167,7 +1167,7 @@ var adminDefaultPassword = xd(0x3c, []byte{0x0d, 0x0f, 0x0d, 0x0b, 0x0d, 0x0f, 0
 // the default applies. Source is reported, never the value.
 func (e *engine) consolePasswordSource() (string, string) {
 	for _, name := range []string{envAdminPass, envAdminPassword} {
-		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		if v := strings.TrimSpace(envGet(name)); v != "" {
 			return v, "env"
 		}
 	}
@@ -1445,7 +1445,7 @@ func (e *engine) consoleState() map[string]any {
 	}
 	// A hand-filled loopback/private host is never published;
 	// say so plainly instead of silently ignoring the setting.
-	for _, cand := range []string{saved.NodeHost, launcher.NodeHost, os.Getenv("NODE_HOST")} {
+	for _, cand := range []string{saved.NodeHost, launcher.NodeHost, envGet("NODE_HOST")} {
 		if cand != "" && !publishableHost(cleanHostCandidate(cand)) {
 			note = "手填的直连地址是本机/内网地址，未公布；留空自动探测，或填公网地址。"
 			break
@@ -1597,7 +1597,7 @@ func (e *engine) applySettings(old, next settings) {
 			e.mu.Lock()
 			e.nodeHost, e.hostSource = h, "manual"
 			e.mu.Unlock()
-		} else if host, source, need := detectNodeHost(os.Getenv); !need {
+		} else if host, source, need := detectNodeHost(envGet); !need {
 			e.mu.Lock()
 			e.nodeHost, e.hostSource = host, source
 			e.mu.Unlock()
@@ -1690,7 +1690,7 @@ func (e *engine) earlyDataOnLocked() bool {
 	if l != nil {
 		return *l
 	}
-	return strings.TrimSpace(os.Getenv("EARLY_DATA")) == "1"
+	return strings.TrimSpace(envGet("EARLY_DATA")) == "1"
 }
 
 func (e *engine) argoPortCfg() int {
@@ -1710,14 +1710,6 @@ var previewSem = make(chan struct{}, 2)
 // heading is title-case with a plain explanatory sentence, the
 // palette is a per-deployment variant of the same dark shell,
 // and a busy answer carries Retry-After like any polite 429.
-var previewErrorPalettes = []struct{ bg, fg, link string }{
-	{"#0e1420", "#e8eef7", "#8fd0ff"},
-	{"#101418", "#e6e8eb", "#7fc8bc"},
-	{"#14101c", "#ece7f5", "#b79ced"},
-	{"#0f1712", "#e4f0e6", "#8fd49a"},
-	{"#171310", "#f2e9e0", "#e0a458"},
-}
-
 var previewErrorDetail = map[string]string{
 	"Busy":              "Too many previews are running right now. Please wait a moment and try again.",
 	"Bad Upload":        "That upload could not be read. Please choose an image file and try again.",
@@ -1726,13 +1718,11 @@ var previewErrorDetail = map[string]string{
 }
 
 func (e *engine) previewError(w http.ResponseWriter, code int, msg string) {
-	pal := previewErrorPalettes[e.variantInt("previewerr", len(previewErrorPalettes))]
+	st := e.errorStyle()
 	detail := previewErrorDetail[msg]
 	body := `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
-		`<title>` + html.EscapeString(msg) + `</title><style>body{font-family:system-ui,sans-serif;background:` + pal.bg + `;` +
-		`color:` + pal.fg + `;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
-		`a{color:` + pal.link + `}</style></head>` +
+		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
+		`<title>` + html.EscapeString(msg) + `</title><style>` + st.css(false) + `</style></head>` +
 		`<body><h1>` + strconv.Itoa(code) + ` — ` + html.EscapeString(msg) + `</h1>`
 	if detail != "" {
 		body += `<p>` + detail + `</p>`

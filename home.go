@@ -306,13 +306,12 @@ func (e *engine) statusPayload() map[string]any {
 	rooms, online := e.gameState().snapshot(time.Now(), e.roomDisplayNames())
 	return map[string]any{
 		"game": e.variantPick("gamename", []string{
-			"arena", "arcade", "shooter",
-			"space-arena", "web-arena", "browser-arena",
+			"arena", "arcade", "shooter", "racer", "puzzle",
 		}),
 		"version": e.variantPick("version", []string{
 			"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7",
 		}),
-		"uptime_s": e.uptimeSec(), "players_online": online,
+		"uptime_s": e.uptimeSec() / 60 * 60, "players_online": online,
 		"capacity": 32, "rooms": rooms,
 	}
 }
@@ -784,7 +783,7 @@ func (e *engine) serveHome(w http.ResponseWriter, r *http.Request) {
 			"Fly with arrows, WASD, mouse or touch. Your guns fire by themselves; B or Space is a bomb, Q is your ship skill, F forms a trio, P pauses. Scores land on the local leaderboard.",
 			"Steer with arrows, WASD, mouse or a touch drag. Weapons auto-fire; drop a bomb with B or Space, use your skill with Q, transform with F, pause with P. Scores go to the local leaderboard.",
 		}),
-		online, e.uptimeSec(),
+		online, e.uptimeSec()/60*60,
 		e.variantPick("kicker", []string{
 			"Endless combat protocol", "Endless arena protocol",
 			"Combat protocol online", "Arena combat protocol",
@@ -842,7 +841,7 @@ return "<li><span>"+esc(row.name)+"</span><b>"+row.score+"</b></li>"}).join("")+
 }).catch(function(){})}
 poll();setInterval(poll,5e3);
 </script></body></html>`,
-		e.gameHead(faceOf(r), "Driftline spectate"), online, rows.String(), e.uptimeSec(),
+		e.gameHead(faceOf(r), "Driftline spectate"), online, rows.String(), e.uptimeSec()/60*60,
 		boardHTML(top, "No scores yet."))
 }
 
@@ -1018,12 +1017,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func (e *engine) serveGameStatus(w http.ResponseWriter, r *http.Request) {
 	e.touchGameCookie(w, r)
 	writeJSON(w, http.StatusOK, e.statusPayload())
-}
-
-func (e *engine) serveGameRooms(w http.ResponseWriter, r *http.Request) {
-	e.touchGameCookie(w, r)
-	rooms, _ := e.gameState().snapshot(time.Now(), e.roomDisplayNames())
-	writeJSON(w, http.StatusOK, map[string]any{"rooms": rooms})
 }
 
 func (e *engine) serveGameLeaderboard(w http.ResponseWriter, r *http.Request) {
