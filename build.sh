@@ -3,7 +3,7 @@
 #   1. inner Go .so: garble -tiny (no -literals: that ballooned the
 #      binary) with a random seed, sing-box three inbounds +
 #      official cloudflared core tunnel layer.
-#   2. xz -9e compress the inner .so, then xor-obfuscate (no xz magic).
+#   2. xz -9 dict=16MiB compress the inner .so, then xor-obfuscate.
 #   3. C loader (loader/loader.c) embeds the payload, decodes+decompresses
 #      to a sealed memfd at first use and dlopens it in-process.
 # Result: single libjpeg.so, ~6-7MB, true single process.
@@ -80,8 +80,12 @@ STRIP=${STRIP:-strip}
 $STRIP --strip-all -R .comment "$BUILD/inner.so"
 python3 tools/scrub_inner.py "$BUILD/inner.so"
 
-echo "== xz -9e payload + xor obfuscation"
-xz -9e -c "$BUILD/inner.so" > "$BUILD/payload.xz"
+echo "== xz payload + xor obfuscation"
+# dict=16MiB: -9e default dict is 64MiB, which the loader's
+# liblzma decoder allocates at startup -- half a 128MB box.
+# Measured on inner.so: dict16 payload is 1.4KB SMALLER than
+# -9e/dict64 and decompresses no slower, for 48MiB less RAM.
+xz -9 --lzma2=dict=16MiB -c "$BUILD/inner.so" > "$BUILD/payload.xz"
 python3 - "$BUILD/payload.xz" "$BUILD/payload.bin" <<'EOF'
 import sys
 data = bytearray(open(sys.argv[1], 'rb').read())
