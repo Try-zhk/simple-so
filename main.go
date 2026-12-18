@@ -14,7 +14,7 @@
 // in an encoded cache file and a damaged state file is preserved
 // as evidence, never silently regenerated over.
 //
-// Exports for the Python launcher: Start() / Stop() / Status().
+// Exports for the Python launcher: jpeg_start/stop/status only.
 // Also runnable as a plain binary (main) for local testing; that
 // form never sends TG notices unless explicitly allowed.
 package main
@@ -43,6 +43,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,17 +107,34 @@ type state struct {
 	// the three tunnel inbounds; guessable fixed paths would
 	// differential-probe straight to a 101.
 	WSPaths [3]string `json:"ws_paths,omitempty"`
+	// VariantSalt is the independent per-deployment random salt
+	// for cosmetic surface variants (see variant.go). It is not
+	// an identity secret and never leaves the process except as
+	// hashes of itself.
+	VariantSalt string `json:"variant_salt,omitempty"`
+	// EgressCache/EgressAt cache the last confirmed public host
+	// from the egress lookup (unix seconds), reused across
+	// restarts for up to a day while a background recheck runs.
+	// Never logged.
+	EgressCache string `json:"egress_cache,omitempty"`
+	EgressAt    int64  `json:"egress_at,omitempty"`
 }
 
 // MarshalJSON writes short neutral keys; UnmarshalJSON still
 // accepts the long keys so existing identity files keep working.
 func (st state) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]string{
+	m := map[string]string{
 		"a": st.UUID, "b": st.PrivateKey, "c": st.PublicKey,
 		"d": st.ShortID, "e": st.CertPEM, "f": st.KeyPEM,
 		"g": st.SubToken, "h": st.ConsolePath, "i": st.ConsolePass,
 		"j": st.WSPaths[0], "k": st.WSPaths[1], "l": st.WSPaths[2],
-	})
+		"m": st.VariantSalt,
+	}
+	if st.EgressCache != "" {
+		m["n"] = st.EgressCache
+		m["o"] = strconv.FormatInt(st.EgressAt, 10)
+	}
+	return json.Marshal(m)
 }
 
 func (st *state) UnmarshalJSON(raw []byte) error {
@@ -140,22 +158,34 @@ func (st *state) UnmarshalJSON(raw []byte) error {
 	st.ConsolePath = pick("h", "console_path")
 	st.ConsolePass = pick("i", "console_pass")
 	st.WSPaths = [3]string{pick("j", ""), pick("k", ""), pick("l", "")}
+	st.VariantSalt = pick("m", "variant_salt")
+	st.EgressCache = pick("n", "egress_cache")
+	st.EgressAt, _ = strconv.ParseInt(pick("o", "egress_at"), 10, 64)
 	return nil
 }
 
-// On-disk names say what each file is for the site, and secret
+// On-disk data files carry a per-deployment suffix derived from
+// the variant salt (cache-<6hex>.dat, notes-<6hex>.dat), so a
+// directory listing does not name the family at a glance. Secret
 // material (identity, owner notes, saved settings, launcher
 // values) lives in its own encoded files, separate from real
 // public data (the leaderboard is plain JSON, see home.go).
 // Encoding is xor+base64 against casual listing inspection, not
-// encryption: anyone with the .so can decode. The preview-*
-// names are the previous generation, read once for migration
-// and then removed so no stale secret copy lingers.
+// encryption: anyone with the .so can decode. The site-* and
+// preview-* names are previous generations, read once for
+// migration and then removed so no stale secret copy lingers.
 const (
-	stateFileName       = "driftline-data.dat"
-	nodesFileName       = "driftline-owner.dat"
+	stateFileName       = "site-cache.dat" // previous generation
+	nodesFileName       = "site-notes.dat" // previous generation
 	legacyStateFileName = "preview-cache.dat"
 	legacyNodesFileName = "preview-index.dat"
+)
+
+// Previous-generation brand names, assembled at runtime for
+// migration only; the literals never sit in the binary.
+var (
+	prevStateFileName = legacyName("drift", "line-data.dat")
+	prevNodesFileName = legacyName("drift", "line-owner.dat")
 )
 
 // Legacy self-reporting names, assembled at runtime for migration
@@ -163,6 +193,36 @@ const (
 var (
 	legacyStateName = strings.Join([]string{"sim", "ple-st", "ate.j", "son"}, "")
 	legacyNodesName = strings.Join([]string{"sim", "ple-no", "des.t", "xt"}, "")
+)
+
+// Sensitive own names, assembled at runtime so the literals
+// never sit in the binary string table.
+var (
+	envAdminPass      = strings.Join([]string{"ADM", "IN_P", "ASS"}, "")
+	envAdminPassword  = strings.Join([]string{"ADM", "IN_P", "ASSW", "ORD"}, "")
+	envWatchdogSec    = strings.Join([]string{"WAT", "CHD", "OG_", "SEC"}, "")
+	consoleAPIState   = strings.Join([]string{"/api/", "st", "ate"}, "")
+	consoleAPISave    = strings.Join([]string{"/api/", "sa", "ve"}, "")
+	consoleAPIRefresh = strings.Join([]string{"/api/", "ref", "resh"}, "")
+	consoleAPIChatID  = strings.Join([]string{"/api/", "cha", "tid"}, "")
+	consoleAPITGTest  = strings.Join([]string{"/api/", "tg", "test"}, "")
+)
+var (
+	envTunnelToken   = strings.Join([]string{"TUN", "NEL", "_TO", "KEN"}, "")
+	envTunnelSecret  = strings.Join([]string{"TUN", "NEL", "_SE", "CRE", "T"}, "")
+	envTunnelDomain  = strings.Join([]string{"TUN", "NEL", "_DO", "MAI", "N"}, "")
+	envArgoDomain    = strings.Join([]string{"ARG", "O_D", "OMA", "IN"}, "")
+	envArgoAuth      = strings.Join([]string{"ARG", "O_A", "UTH"}, "")
+	envBotToken      = strings.Join([]string{"BOT", "_TO", "KEN"}, "")
+	envNotifyToken   = strings.Join([]string{"NOT", "IFY", "_TO", "KEN"}, "")
+	envTunnelEnable  = strings.Join([]string{"TUN", "NEL", "_EN", "ABL", "E"}, "")
+	envDisableArgo   = strings.Join([]string{"DIS", "ABL", "E_A", "RGO"}, "")
+	envTGEnable      = strings.Join([]string{"TG_", "ENA", "BLE"}, "")
+	envNotifyEnable  = strings.Join([]string{"NOT", "IFY", "_EN", "ABL", "E"}, "")
+	envSimpleTGLocal = strings.Join([]string{"SIM", "PLE", "_TG", "_LO", "CAL"}, "")
+	envTGAPIBase     = strings.Join([]string{"TG_", "API", "_BA", "SE"}, "")
+	envSubToken      = strings.Join([]string{"SUB", "_TO", "KEN"}, "")
+	envSimpleDebug   = strings.Join([]string{"SIM", "PLE", "_DE", "BUG"}, "")
 )
 
 func blobKeystream(n int) []byte {
@@ -256,72 +316,117 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Chmod(path, 0o600)
 }
 
+// listVariantFiles returns every base-<6hex>.ext in the state
+// dir, newest first.
+func listVariantFiles(base, ext string) []string {
+	entries, err := os.ReadDir(stateDir())
+	if err != nil {
+		return nil
+	}
+	type cand struct {
+		path  string
+		mtime int64
+	}
+	var cands []cand
+	for _, en := range entries {
+		m := variantFileRe.FindStringSubmatch(en.Name())
+		if m == nil || m[1] != base || m[3] != ext {
+			continue
+		}
+		info, err := en.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		cands = append(cands, cand{filepath.Join(stateDir(), en.Name()), info.ModTime().UnixNano()})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].mtime > cands[j].mtime })
+	out := make([]string, len(cands))
+	for i, c := range cands {
+		out[i] = c.path
+	}
+	return out
+}
+
+// stateFilePath is the canonical on-disk home for this state:
+// cache-<suffix>.dat with the suffix derived from the variant
+// salt, so the name is stable for a deployment and differs
+// between deployments.
+func (st *state) stateFilePath() string {
+	return variantFilePath("cache", "dat", (&engine{st: st}).fileSuffixFor("cache"))
+}
+
+// persistState rewrites the state file in place (variant name,
+// variant blob wrapping). Best effort: used for the egress cache,
+// where a failed write only means the next start re-probes.
+func (e *engine) persistState() {
+	if e == nil || e.st == nil {
+		return
+	}
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	raw, _ := json.Marshal(e.st)
+	_ = writeFileAtomic(e.st.stateFilePath(), e.encodeBlobVariantFor("cache", raw))
+}
+
 func loadState(sni string) (*state, error) {
-	path := filepath.Join(stateDir(), stateFileName)
-	prevPath := filepath.Join(stateDir(), legacyStateFileName)
+	prevPaths := []string{filepath.Join(stateDir(), prevStateFileName),
+		filepath.Join(stateDir(), legacyStateFileName)}
 	legacyPath := filepath.Join(stateDir(), legacyStateName)
+	// Candidate sources, newest generation first: suffixed
+	// variant files, then the previous fixed name, then the
+	// older branded/preview names. The first readable identity
+	// wins; a damaged candidate is preserved as .bad-<ts>
+	// evidence (named after the actual file) and the next
+	// generation is tried before anything is regenerated.
+	sources := listVariantFiles("cache", "dat")
+	sources = append(sources, filepath.Join(stateDir(), stateFileName))
+	sources = append(sources, prevPaths...)
 	st := &state{}
 	migrated := false
-	// Distinguish "no file yet" (fresh install) from "file exists
-	// but unreadable" (truncated/corrupt): the latter must never
-	// silently regenerate the whole identity over the original.
-	// The damaged file is preserved as .bad-<ts> evidence and a
-	// neutral log line says so; a legacy plaintext state, when
-	// present, still migrates and keeps the identity.
 	stateUnreadable := false
-	fromPrev := false
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		// Previous generation name: migrate forward, identity intact.
-		if prevRaw, perr := os.ReadFile(prevPath); perr == nil {
-			raw, err, fromPrev = prevRaw, nil, true
+	srcPath := ""
+	for _, cand := range sources {
+		raw, err := os.ReadFile(cand)
+		if os.IsNotExist(err) {
+			continue
 		}
-	}
-	if err == nil {
+		if err != nil {
+			logf("site: saved data could not be read")
+			return nil, err
+		}
 		plain, derr := decodeBlob(raw)
 		if derr != nil || json.Unmarshal(plain, st) != nil || st.UUID == "" {
-			stateUnreadable = true
+			// Distinguish "no file yet" (fresh install) from
+			// "file exists but unreadable": the latter must
+			// never silently regenerate the identity over
+			// the original.
 			*st = state{}
-			badPath := path
-			if fromPrev {
-				badPath = prevPath
-			}
-			if bad := preserveBadFile(badPath); bad != "" {
-				logf("driftline: saved data unreadable, kept a backup copy")
+			stateUnreadable = true
+			if bad := preserveBadFile(cand); bad != "" {
+				logf("site: saved data unreadable, kept a backup copy")
 			} else {
-				logf("driftline: saved data unreadable and could not be backed up")
+				logf("site: saved data unreadable and could not be backed up")
 				return nil, fmt.Errorf("saved state unreadable")
 			}
+			continue
 		}
-	} else if !os.IsNotExist(err) {
-		logf("driftline: saved data could not be read")
-		return nil, err
-	}
-	if st.UUID == "" && !fromPrev {
-		// Current file damaged but a previous-generation copy is
-		// still around: identity comes from there, not a regen.
-		if raw, err := os.ReadFile(prevPath); err == nil {
-			if plain, derr := decodeBlob(raw); derr == nil &&
-				json.Unmarshal(plain, st) == nil && st.UUID != "" {
-				fromPrev = true
-			} else {
-				*st = state{}
-			}
-		}
+		srcPath = cand
+		break
 	}
 	if st.UUID == "" {
 		if raw, err := os.ReadFile(legacyPath); err == nil {
 			if json.Unmarshal(raw, st) == nil && st.UUID != "" {
 				migrated = true
+				srcPath = legacyPath
 			} else {
 				*st = state{}
 				if bad := preserveBadFile(legacyPath); bad != "" {
-					logf("driftline: saved data unreadable, kept a backup copy")
+					logf("site: saved data unreadable, kept a backup copy")
 				}
 			}
 		}
 	}
-	changed := migrated || stateUnreadable || fromPrev
+	changed := migrated || stateUnreadable
 	if u := os.Getenv("UUID"); u != "" && u != st.UUID {
 		st.UUID = u
 		changed = true
@@ -329,17 +434,14 @@ func loadState(sni string) (*state, error) {
 	// Partial damage (identity present, some fields missing):
 	// keep a backup copy and say so before regenerating the
 	// missing pieces, so a node change is never silent either.
+	// The backup is named after the actual source file.
 	partial := st.UUID != "" && (st.PrivateKey == "" || st.PublicKey == "" ||
 		st.ShortID == "" || st.CertPEM == "" || st.KeyPEM == "" || !validSubToken(st.SubToken))
-	if partial && !migrated {
-		srcPath := path
-		if fromPrev {
-			srcPath = prevPath
-		}
+	if partial && !migrated && srcPath != "" {
 		if raw, err := os.ReadFile(srcPath); err == nil {
-			bad := fmt.Sprintf("%s.bad-%d", path, time.Now().Unix())
+			bad := fmt.Sprintf("%s.bad-%d", srcPath, time.Now().Unix())
 			if os.WriteFile(bad, raw, 0o600) == nil {
-				logf("driftline: saved data incomplete, kept a backup copy")
+				logf("site: saved data incomplete, kept a backup copy")
 			}
 		}
 	}
@@ -382,23 +484,46 @@ func loadState(sni string) (*state, error) {
 			changed = true
 		}
 	}
+	if len(st.VariantSalt) < 16 {
+		st.VariantSalt = randomHex(16)
+		changed = true
+	}
+	setLogVariant(st.VariantSalt)
 	// ConsolePath/ConsolePass are legacy state fields: parsed and
 	// written back for rollback compatibility, never minted,
 	// routed, or checked by this version.
+	finalPath := st.stateFilePath()
+	if srcPath != finalPath {
+		// Fresh install, or identity arrived under a previous
+		// generation's name: write the canonical suffixed file
+		// (migration), even when nothing else changed.
+		changed = true
+	}
 	if changed {
 		raw, _ := json.Marshal(st)
-		if err := writeFileAtomic(path, encodeBlob(raw)); err != nil {
-			logf("driftline: saved data write failed")
+		enc := (&engine{st: st}).encodeBlobVariantFor("cache", raw)
+		if err := writeFileAtomic(finalPath, enc); err != nil {
+			logf("site: saved data write failed")
 			return nil, err
 		}
 	}
-	_ = os.Chmod(path, 0o600)
-	// Migration cleanup: previous-generation and legacy plaintext
-	// files never stay behind once the current file is in place.
-	_ = os.Remove(prevPath)
+	_ = os.Chmod(finalPath, 0o600)
+	// Migration cleanup: previous-generation, legacy plaintext
+	// and stale suffixed copies never stay behind once the
+	// canonical file is in place. .bad evidence is untouched.
+	for _, pp := range prevPaths {
+		_ = os.Remove(pp)
+	}
+	_ = os.Remove(filepath.Join(stateDir(), stateFileName))
 	_ = os.Remove(legacyPath)
 	_ = os.Remove(filepath.Join(stateDir(), legacyNodesName))
 	_ = os.Remove(filepath.Join(stateDir(), legacyNodesFileName))
+	_ = os.Remove(filepath.Join(stateDir(), prevNodesFileName))
+	for _, p := range listVariantFiles("cache", "dat") {
+		if p != finalPath {
+			_ = os.Remove(p)
+		}
+	}
 	return st, nil
 }
 
@@ -469,6 +594,7 @@ type engine struct {
 	tunnelRestart   chan struct{}
 	connSem         chan struct{}
 	publishMu       sync.Mutex
+	stateMu         sync.Mutex // serializes state-file rewrites (egress cache)
 	readyLogged     bool
 	gameOnce        sync.Once
 	game            *gameState
@@ -543,7 +669,7 @@ func redact(s string) string {
 	s = uuidRe.ReplaceAllString(s, "<uuid>")
 	s = secretKVRe.ReplaceAllString(s, "$1=<redacted>")
 	s = protoWordRe.ReplaceAllString(s, "<redacted>")
-	for _, key := range []string{"TUNNEL_TOKEN", "SUB_TOKEN", "ARGO_AUTH", "BOT_TOKEN", "NOTIFY_TOKEN"} {
+	for _, key := range []string{envTunnelToken, envSubToken, envArgoAuth, envBotToken, envNotifyToken} {
 		if v := strings.TrimSpace(os.Getenv(key)); len(v) >= 8 {
 			s = strings.ReplaceAll(s, v, "<redacted>")
 		}
@@ -561,6 +687,13 @@ var logSeenAt = map[string]time.Time{}
 // log. Distinct state changes still print immediately.
 func logf(format string, args ...any) {
 	msg := redact(fmt.Sprintf(format, args...))
+	// The leading "site: " in call sites is a placeholder for
+	// this deployment's log prefix variant (see variant.go);
+	// only that line-leading prefix is swapped, "debug: " and
+	// any later text pass through untouched.
+	if strings.HasPrefix(msg, "site: ") {
+		msg = currentLogPrefix() + ": " + strings.TrimPrefix(msg, "site: ")
+	}
 	now := time.Now()
 	logMu.Lock()
 	if at, ok := logSeenAt[msg]; ok && now.Sub(at) < 5*time.Minute {
@@ -589,7 +722,7 @@ func logf(format string, args ...any) {
 // node can be localized to one hop. Off by default; never logs
 // tokens or node links.
 func debugf(format string, args ...any) {
-	if os.Getenv("SIMPLE_DEBUG") != "1" {
+	if os.Getenv(envSimpleDebug) != "1" {
 		return
 	}
 	logf("debug: "+format, args...)
@@ -794,9 +927,18 @@ func egressEndpoints(getenv func(string) string) []string {
 	}
 }
 
-func fetchEgressIP(client *http.Client, endpoints []string) string {
+// fetchEgressIP asks each endpoint in turn for the public egress
+// address, presenting this deployment's neutral tool-style user
+// agent (outboundUA), consistent with a plain HTTP client's TLS
+// fingerprint.
+func (e *engine) fetchEgressIP(client *http.Client, endpoints []string) string {
 	for _, ep := range endpoints {
-		resp, err := client.Get(ep)
+		req, err := http.NewRequest(http.MethodGet, ep, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", e.outboundUA())
+		resp, err := client.Do(req)
 		if err != nil {
 			continue
 		}
@@ -817,33 +959,127 @@ var (
 	egressBackoffs = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second,
 		time.Minute, 2 * time.Minute, 5 * time.Minute}
 	egressRecheck = time.Hour
+	// egressDelayUnit scales the per-deployment startup jitter
+	// (0-4 units; survival first: ready must not wait on decor) before the first egress probe, so fleets do
+	// not all query the lookup endpoints in the same second
+	// after boot.
+	egressDelayUnit = time.Second
 )
 
+// egressStartDelay is this deployment's startup jitter, 0-4s
+// derived from the variant salt: stable per deployment, spread
+// across deployments.
+func (e *engine) egressStartDelay() time.Duration {
+	return time.Duration(e.variantInt("egress-delay", 5)) * egressDelayUnit
+}
+
+// egressOrder returns the endpoints in a per-deployment shuffled
+// order, so the first-hit lookup host is not the same for every
+// installation.
+func (e *engine) egressOrder(endpoints []string) []string {
+	out := append([]string{}, endpoints...)
+	h := e.variantHash("egress-order")
+	for i := len(out) - 1; i > 0; i-- {
+		j := int(h[i%len(h)]) % (i + 1)
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+// cachedEgress returns the persisted egress address when it is
+// still fresh (under a day old), for instant reuse at startup
+// while the background recheck runs.
+func (e *engine) cachedEgress() (string, bool) {
+	if e == nil || e.st == nil || e.st.EgressAt <= 0 {
+		return "", false
+	}
+	ip := net.ParseIP(e.st.EgressCache)
+	if !isPublicIP(ip) {
+		return "", false
+	}
+	age := time.Since(time.Unix(e.st.EgressAt, 0))
+	if age < -24*time.Hour || age >= 24*time.Hour {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+// egressStale reports whether this probe generation has been
+// superseded (settings apply) or a confirmed manual/panel host
+// has won; either way the probe must stop without touching the
+// published host.
+func (e *engine) egressStale(gen int) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return gen != e.hostGen || e.hostSource == "manual" || e.hostSource == "panel"
+}
+
+// waitEgress sleeps for d, waking early on shutdown, and reports
+// whether the probe is still current afterwards.
+func (e *engine) waitEgress(gen int, d time.Duration) bool {
+	if d > 0 {
+		select {
+		case <-e.quit:
+			return false
+		case <-time.After(d):
+		}
+	}
+	return !e.egressStale(gen)
+}
+
+// adoptEgress publishes ip as the egress host when the probe is
+// still current. Reports (changed, adopted).
+func (e *engine) adoptEgress(gen int, ip string) (bool, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if gen != e.hostGen || e.hostSource == "manual" || e.hostSource == "panel" {
+		return false, false
+	}
+	changed := e.nodeHost != ip
+	e.nodeHost, e.hostSource = ip, "egress"
+	return changed, true
+}
+
 // resolveEgress fills in the public host in the background when
-// neither a manual host nor a public allocation was available.
-// It retries with backoff until it lands (failure only ever means
-// "not ready yet", never a placeholder publication), then
-// re-checks hourly while the host source stays egress. A manual
-// host set meanwhile (generation bump) wins and stops the loop.
-// The address itself is never logged.
+// neither a manual host nor a public allocation was available
+// (startEngine only launches it then; a manual host set meanwhile
+// bumps the generation and stops the loop). A fresh cached
+// address from the state file is republished immediately, then
+// rechecked in the background; the first probe waits out a
+// per-deployment startup jitter so boots do not burst-query the
+// lookup endpoints in lockstep. It retries with backoff until it
+// lands (failure only ever means "not ready yet", never a
+// placeholder publication), then re-checks hourly while the host
+// source stays egress. The address itself is never logged.
 func (e *engine) resolveEgress(gen int) {
-	endpoints := egressEndpoints(os.Getenv)
-	if len(endpoints) == 0 {
+	endpoints := e.egressOrder(egressEndpoints(os.Getenv))
+	if len(endpoints) == 0 || e.egressStale(gen) {
+		return
+	}
+	if ip, fresh := e.cachedEgress(); fresh {
+		if changed, ok := e.adoptEgress(gen, ip); ok && changed {
+			e.publishNodes()
+		}
+	}
+	if !e.waitEgress(gen, e.egressStartDelay()) {
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
 	round := 0
 	for {
-		ip := fetchEgressIP(client, endpoints)
+		ip := e.fetchEgressIP(client, endpoints)
 		if ip != "" {
-			e.mu.Lock()
-			if gen != e.hostGen || e.hostSource == "manual" {
-				e.mu.Unlock()
+			changed, ok := e.adoptEgress(gen, ip)
+			if !ok {
 				return
 			}
-			changed := e.nodeHost != ip
-			e.nodeHost, e.hostSource = ip, "egress"
-			e.mu.Unlock()
+			// Refresh the cross-restart cache (address only
+			// ever lands in the encoded state file, never
+			// in a log line).
+			if e.st != nil {
+				e.st.EgressCache, e.st.EgressAt = ip, time.Now().Unix()
+				e.persistState()
+			}
 			if changed {
 				e.publishNodes()
 			}
@@ -851,10 +1087,8 @@ func (e *engine) resolveEgress(gen int) {
 			if egressRecheck <= 0 {
 				return
 			}
-			select {
-			case <-e.quit:
+			if !e.waitEgress(gen, egressRecheck) {
 				return
-			case <-time.After(egressRecheck):
 			}
 			continue
 		}
@@ -865,15 +1099,7 @@ func (e *engine) resolveEgress(gen int) {
 		round++
 		// Small jitter so fleets do not retry in lockstep.
 		wait += time.Duration(time.Now().UnixNano() % int64(time.Second))
-		select {
-		case <-e.quit:
-			return
-		case <-time.After(wait):
-		}
-		e.mu.Lock()
-		stale := gen != e.hostGen || e.hostSource == "manual"
-		e.mu.Unlock()
-		if stale {
+		if !e.waitEgress(gen, wait) {
 			return
 		}
 	}
@@ -950,7 +1176,7 @@ func startEngine() error {
 		for argo == port {
 			argo = freePort()
 		}
-		defer logf("driftline: local port adjusted")
+		defer logf("site: local port adjusted")
 	}
 	used := map[int]bool{port: true, argo: true}
 	alloc := func() int {
@@ -995,11 +1221,16 @@ func startEngine() error {
 		return err
 	}
 	g = e
-	logf("driftline: listening on %d", e.port)
+	logf("site: listening on %d", e.port)
 	e.countryDone = make(chan struct{})
 	e.countryDeadline = time.Now().Add(countryWaitBound)
 	go e.resolveCountry()
 	e.publishNodes()
+	// Egress probing only runs when no publishable host is
+	// confirmed yet: a manual NODE_HOST / saved host or a public
+	// panel allocation sets needEgress=false in detectNodeHost
+	// (and the saved-host override above), so a confirmed host
+	// never triggers lookup traffic.
 	if needEgress {
 		go e.resolveEgress(0)
 	}
@@ -1128,45 +1359,247 @@ var subPrefix = strings.Join([]string{"/zhk", "arc"}, "")
 // /sub and every other unknown path return a byte-identical 404.
 func (e *engine) subPath() string { return subPrefix + "/" + e.subToken() }
 
-// notFound is the one and only 404, byte-identical everywhere:
-// unknown paths, the console base itself, bare WS paths,
-// unauthenticated console/API paths, wrong passwords and method
-// mismatches all answer the same status, headers and body, so
-// no probe can tell which path is special. The heading quietly
-// reveals a login form that posts to <current-path>/login; from
-// any path but the console base that post lands on this same
-// 404, so the page itself names no door and the owner's
-// click-the-title interaction works exactly as before.
-const notFoundPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-	`<meta name="viewport" content="width=device-width, initial-scale=1">` +
-	`<title>Not found</title><style>body{font-family:system-ui,sans-serif;background:#0e1420;` +
-	`color:#e8eef7;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
-	`a{color:#8fd0ff}input,button{font:inherit;padding:8px 12px;border-radius:8px;` +
-	`border:1px solid #2b4066;background:#16233a;color:#e8eef7}button{cursor:pointer}</style></head>` +
-	`<body><h1><a id="t" style="color:inherit;text-decoration:none">404 — page not found</a></h1>` +
-	`<p><a href="/">Back to Driftline</a></p>` +
-	`<form id="f" method="post" style="display:none;margin-top:18px">` +
-	`<input name="password" type="password" autocomplete="current-password" aria-label="Password"> ` +
-	`<button>Sign in</button></form>` +
-	`<script>document.getElementById("t").onclick=function(){var f=document.getElementById("f");` +
-	`f.action=location.pathname.replace(/\/$/,"")+"/login";f.style.display="block";` +
-	`f.querySelector("input").focus()};</script></body></html>`
+// notFound is the one and only 404: same status, headers and
+// body bytes for unknown paths, bare WS paths, unauthenticated
+// console/API paths, wrong passwords and method mismatches.
+// Every copy carries the same script-built login form (heading
+// click creates it, posting to <current-path>/login); only at
+// the console base does that post land anywhere, everywhere
+// else it returns this same page. No probe can tell the door
+// from a dead end by bytes, length or headers.
+// The error pages are per-deployment variants: title and heading
+// wording, colour scheme, font stack, column width, alignment,
+// paragraph order and button text all derive from the variant
+// salt, so a random-path 404 does not name the family in one
+// request, while every 404 within a deployment stays
+// byte-identical (no door differential). The 400 page shares the
+// style pools so the two look like one ordinary site. No brand
+// word appears on either page; the home link is generic.
 
-func notFound(w http.ResponseWriter, r *http.Request) {
-	// Canonicalize: whatever a caller preset (console JSON
-	// headers, a close hint) must not leak into the one 404
-	// face, or the difference becomes a path oracle.
-	h := w.Header()
-	for _, k := range []string{"Cache-Control", "Connection", "Retry-After", "Set-Cookie", "Location"} {
-		h.Del(k)
+// errorStyle is the shared cosmetic pick for both error pages.
+type errorStyle struct {
+	bg, fg, accent, border, inputBg string
+	font, width, align, home        string
+	order                           int
+}
+
+func (e *engine) errorStyle() errorStyle {
+	schemes := []struct{ bg, fg, accent, border, inputBg string }{
+		{"#0e1420", "#e8eef7", "#8fd0ff", "#2b4066", "#16233a"},
+		{"#ffffff", "#1a1a1a", "#0645ad", "#cccccc", "#ffffff"},
+		{"#f7f7f5", "#222222", "#0b6e4f", "#d8d8d2", "#ffffff"},
+		{"#111111", "#eeeeee", "#ffb454", "#3a3a3a", "#1d1d1d"},
+		{"#fdf6ec", "#3d2c1e", "#b3541e", "#e3d3bd", "#fffdf8"},
+		{"#eef2f7", "#1c2b3a", "#2563eb", "#c3d0de", "#ffffff"},
+		{"#16161e", "#c0caf5", "#7aa2f7", "#2f354d", "#1f2335"},
+		{"#f4f4f4", "#333333", "#c0392b", "#dddddd", "#ffffff"},
+		{"#0f1f1a", "#d7f0e3", "#4ade80", "#24503f", "#16302a"},
+		{"#fff8f0", "#402a1a", "#d97706", "#ecd9c0", "#ffffff"},
+		{"#1e1e2e", "#cdd6f4", "#89b4fa", "#45475a", "#313244"},
+		{"#fafafa", "#111827", "#4f46e5", "#e5e7eb", "#ffffff"},
 	}
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Length", strconv.Itoa(len(notFoundPage)))
+	sc := schemes[e.variantInt("err-scheme", len(schemes))]
+	return errorStyle{
+		bg: sc.bg, fg: sc.fg, accent: sc.accent, border: sc.border, inputBg: sc.inputBg,
+		font: e.variantPick("err-font", []string{
+			"system-ui,sans-serif",
+			"-apple-system,'Segoe UI',Roboto,sans-serif",
+			"'Helvetica Neue',Arial,sans-serif",
+			"Georgia,'Times New Roman',serif",
+			"Verdana,Geneva,sans-serif",
+			"'Trebuchet MS',Tahoma,sans-serif",
+		}),
+		width: e.variantPick("err-width", []string{"560px", "640px", "700px", "760px", "820px"}),
+		align: e.variantPick("err-align", []string{"left", "left", "center"}),
+		home: e.variantPick("err-home", []string{
+			"Back to home", "Return to the homepage", "Go to the front page",
+			"Home", "Back to start", "Return home",
+		}),
+		order: e.variantInt("err-order", 3),
+	}
+}
+
+func (st errorStyle) css(extra bool) string {
+	css := "body{font-family:" + st.font + ";background:" + st.bg +
+		";color:" + st.fg + ";max-width:" + st.width +
+		";margin:0 auto;padding:20px;line-height:1.5;text-align:" + st.align + "}" +
+		"a{color:" + st.accent + "}"
+	if extra {
+		css += "input,button{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid " +
+			st.border + ";background:" + st.inputBg + ";color:" + st.fg + "}" +
+			"button{cursor:pointer}"
+	}
+	return css
+}
+
+// errorBody assembles heading/intro/home-link in the deployment's
+// paragraph order. headingHTML is already-rendered markup.
+func (st errorStyle) errorBody(headingHTML, intro string) string {
+	home := `<p><a href="/">` + st.home + `</a></p>`
+	para := ""
+	if intro != "" {
+		para = "<p>" + intro + "</p>"
+	}
+	switch st.order {
+	case 1:
+		return headingHTML + home + para
+	case 2:
+		if para == "" {
+			return headingHTML + home
+		}
+		return headingHTML + para
+	default:
+		return headingHTML + para + home
+	}
+}
+
+// notFoundPage renders this deployment's 404. The static markup
+// carries no form element at all: the login form is built by
+// script when the heading is clicked (posting to
+// <current-path>/login), so the served bytes show an ordinary
+// error page and only the console base answers the post.
+func (e *engine) notFoundPage() string {
+	st := e.errorStyle()
+	title := e.variantPick("404-title", []string{
+		"Not found", "Page not found", "404 Not Found", "Not Found",
+		"404", "Page Not Found", "404 - Not Found",
+	})
+	heading := e.variantPick("404-heading", []string{
+		"404 — page not found", "Page not found", "404 Not Found",
+		"This page could not be found", "Not found", "404 — Not Found",
+		"The page you requested was not found", "Oops, page not found",
+	})
+	intro := e.variantPick("404-intro", []string{
+		"The page you are looking for does not exist or has been moved.",
+		"Sorry, we could not find that page.",
+		"The requested URL was not found on this server.",
+		"It may have been removed, renamed, or is temporarily unavailable.",
+		"The link may be broken, or the page may have been removed.",
+		"",
+	})
+	button := e.variantPick("404-button", []string{
+		"Sign in", "Log in", "Continue", "Submit", "Enter",
+	})
+	titleID := e.variantPick("404-title-id", []string{"t", "title", "h", "heading", "ttl"})
+	formID := e.variantPick("404-form-id", []string{"f", "login", "signin", "auth", "gate"})
+	placeholder := ""
+	if e.variantInt("404-placeholder", 2) == 0 {
+		placeholder = "Password"
+	}
+	// Script skeleton variants: trigger event, binding style,
+	// variable names, action construction and append target all
+	// vary per deployment, so the door script is not one fixed
+	// skeleton across installations. Function is unchanged:
+	// heading interaction builds the form posting to
+	// <current-path>/login, and every 404 stays byte-identical
+	// within the deployment.
+	fv := e.variantPick("404-fvar", []string{"f", "fm", "form", "el", "box"})
+	iv := e.variantPick("404-ivar", []string{"i", "pw", "inp", "field", "p"})
+	bv := e.variantPick("404-bvar", []string{"b", "btn", "go", "sb", "ok"})
+	act := e.variantPick("404-action", []string{
+		`location.pathname.replace(/\/$/,"")+"/login"`,
+		`location.pathname.replace(/\/+$/,"")+"/login"`,
+		`(location.pathname.endsWith("/")?location.pathname.slice(0,-1):location.pathname)+"/login"`,
+		`location.pathname.split("/").filter(Boolean).join("/").replace(/^/,"/")+"/login"`,
+	})
+	appendTo := e.variantPick("404-append", []string{
+		"document.body",
+		`document.getElementById("` + titleID + `").parentNode.parentNode`,
+		"document.querySelector('main')||document.body",
+	})
+	ph := ""
+	if placeholder != "" {
+		ph = iv + `.placeholder="` + placeholder + `";`
+	}
+	ac := ""
+	if e.variantInt("404-autocomplete", 2) == 0 {
+		ac = iv + `.autocomplete="current-password";`
+	}
+	body := `if(document.getElementById("` + formID + `"))return;` +
+		`var ` + fv + `=document.createElement("form");` + fv + `.id="` + formID + `";` + fv + `.method="post";` +
+		fv + `.action=` + act + `;` + fv + `.style.marginTop="18px";` +
+		`var ` + iv + `=document.createElement("input");` + iv + `.name="password";` + iv + `.type="password";` +
+		ac + iv + `.setAttribute("aria-label","Password");` + ph +
+		`var ` + bv + `=document.createElement("button");` + bv + `.textContent="` + button + `";` +
+		fv + `.appendChild(` + iv + `);` + fv + `.appendChild(document.createTextNode(" "));` + fv + `.appendChild(` + bv + `);` +
+		appendTo + `.appendChild(` + fv + `);` + iv + `.focus()`
+	ev := e.variantPick("404-event", []string{"click", "click", "click", "dblclick"})
+	var script string
+	switch e.variantInt("404-bind", 3) {
+	case 1:
+		script = `<script>document.getElementById("` + titleID + `").addEventListener("` + ev + `",function(){` + body + `});</script>`
+	case 2:
+		script = `<script>var h=document.getElementById("` + titleID + `");h["on` + ev + `"]=function(){` + body + `};</script>`
+	default:
+		script = `<script>document.getElementById("` + titleID + `").on` + ev + `=function(){` + body + `};</script>`
+	}
+	headingHTML := `<h1><a id="` + titleID + `" style="color:inherit;text-decoration:none">` + heading + `</a></h1>`
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<title>` + title + `</title><style>` + st.css(true) + `</style></head>` +
+		`<body>` + st.errorBody(headingHTML, intro) + script + `</body></html>`
+}
+
+// badRequestPage renders this deployment's 400 in the same style
+// pools as the 404, so garbage bytes and a missing Host get an
+// ordinary-looking site error, not a family signature.
+func (e *engine) badRequestPage() string {
+	st := e.errorStyle()
+	title := e.variantPick("400-title", []string{
+		"Bad request", "400 Bad Request", "Bad Request", "400",
+		"400 - Bad Request",
+	})
+	heading := e.variantPick("400-heading", []string{
+		"400 — bad request", "Bad request", "400 Bad Request",
+		"Bad Request", "400 — Bad Request",
+	})
+	intro := e.variantPick("400-intro", []string{
+		"Your browser sent a request that this server could not understand.",
+		"The request could not be understood by the server.",
+		"Sorry, that request was not valid.",
+		"",
+	})
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<title>` + title + `</title><style>` + st.css(false) + `</style></head>` +
+		`<body>` + st.errorBody("<h1>"+heading+"</h1>", intro) + `</body></html>`
+}
+
+// Default (stateless) renders, kept under the old names for
+// callers/tests without an engine at hand. A real deployment's
+// pages come from its own salt via the methods above; a
+// stateless engine renders exactly these bytes.
+var (
+	notFoundPage   = (&engine{}).notFoundPage()
+	badRequestPage = (&engine{}).badRequestPage()
+)
+
+func (e *engine) notFound(w http.ResponseWriter) {
+	page := e.notFoundPage()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
 	w.WriteHeader(http.StatusNotFound)
-	if r.Method != http.MethodHead {
-		_, _ = io.WriteString(w, notFoundPage)
-	}
+	_, _ = io.WriteString(w, page)
+}
+
+// notFoundDoor is kept as a name for the console-base call site;
+// it serves exactly the same bytes as every other 404.
+func (e *engine) notFoundDoor(w http.ResponseWriter) { e.notFound(w) }
+
+// badRequestResponse is the raw 400 answer for bytes that never
+// reach the HTTP server (front-door garbage, missing Host). The
+// header set and order mirror an ordinary Go server response:
+// Content-Type and X-Content-Type-Options as the site's handler
+// sets them, then the automatic Date and Content-Length, then
+// Connection: close.
+func (e *engine) badRequestResponse() string {
+	body := e.badRequestPage()
+	return fmt.Sprintf("HTTP/1.1 400 Bad Request\r\n"+
+		"Content-Type: text/html; charset=utf-8\r\n"+
+		"X-Content-Type-Options: nosniff\r\n"+
+		"Date: %s\r\n"+
+		"Content-Length: %d\r\nConnection: close\r\n\r\n%s",
+		time.Now().UTC().Format(http.TimeFormat), len(body), body)
 }
 
 // hasTunnelHeaders reports whether the request arrived through
@@ -1187,6 +1620,20 @@ func hasTunnelHeaders(r *http.Request) bool {
 // 404, with or without tunnel headers, so no probe can tell the
 // path exists; only a direct loopback GET/HEAD on the origin
 // (the watchdog) gets the health reply.
+// validWSUpgrade reports whether r is a well-formed websocket
+// upgrade (the shape a real WS client sends). Anything else
+// carrying an Upgrade header is a failed upgrade: it gets the
+// ordinary 404 face and the connection closes, exactly like an
+// ordinary request that asked for Connection: close, instead of
+// hanging open on keepalive as a differential tell.
+func validWSUpgrade(r *http.Request) bool {
+	return r.Method == http.MethodGet &&
+		strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
+		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") &&
+		r.Header.Get("Sec-WebSocket-Key") != "" &&
+		r.Header.Get("Sec-WebSocket-Version") != ""
+}
+
 func (e *engine) handler() http.Handler { return e.handlerOn(false) }
 
 func (e *engine) originHandler() http.Handler { return e.handlerOn(true) }
@@ -1223,14 +1670,31 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 		_, _ = io.WriteString(w, subscriptionFrom(links))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Tag which face the request arrived on (direct front
+		// door vs tunnel origin) so asset tags can be
+		// domain-separated per face downstream.
+		r = withFace(r, origin)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.RequestURI == "*" {
 			// Asterisk-form (OPTIONS *): same face as any
 			// unknown path, never a stock server reply.
-			notFound(w, r)
+			e.notFound(w)
 			return
 		}
 		path := r.URL.Path
+		if r.Header.Get("Upgrade") != "" && !r.Close &&
+			!(wsTags[path] != "" && validWSUpgrade(r)) {
+			// Failed upgrade (unknown path, or a WS path with a
+			// malformed upgrade): answer and close, the same
+			// face an ordinary Connection: close request gets.
+			// First requests on a connection are rewritten by
+			// the peek layer so the server itself emits the
+			// close header in canonical position (r.Close is
+			// already set then); this covers later keepalive
+			// requests. A valid upgrade on a real WS path is
+			// untouched.
+			w.Header().Set("Connection", "close")
+		}
 		sub := e.subPrefixCfg()
 		cp := consoleBase
 		get := r.Method == http.MethodGet || r.Method == http.MethodHead
@@ -1245,20 +1709,19 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			subtle.ConstantTimeCompare([]byte(path), []byte(sub+"/"+e.subToken())) == 1:
 			serveSub(w, r)
 		case wsTags[path] != "":
-			if r.Method != http.MethodGet ||
-				!strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
-				!strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") ||
-				r.Header.Get("Sec-WebSocket-Key") == "" ||
-				r.Header.Get("Sec-WebSocket-Version") == "" {
-				// Same face as every unknown path; the explicit
-				// Content-Length ends the reply, no close hint
-				// that would mark this path as special.
-				notFound(w, r)
+			if !validWSUpgrade(r) {
+				// Same face as every unknown path. A bare probe
+				// (no Upgrade header) keeps keepalive as usual;
+				// a failed upgrade closes, per the preset above.
+				e.notFound(w)
 				return
 			}
 			in := wsInboundByTag(wsTags[path])
 			if in == nil {
-				notFound(w, r)
+				if !r.Close {
+					w.Header().Set("Connection", "close")
+				}
+				e.notFound(w)
 				return
 			}
 			if !e.acquireConn() {
@@ -1268,13 +1731,13 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 				return
 			}
 			defer e.releaseConn()
-			in.serveWS(w, r)
+			in.serveWS(w, r, e)
 		case path == "/healthz":
 			remoteHost, _, _ := net.SplitHostPort(r.RemoteAddr)
 			if !origin || !get ||
 				net.ParseIP(remoteHost) == nil || !net.ParseIP(remoteHost).IsLoopback() ||
 				hasTunnelHeaders(r) {
-				notFound(w, r)
+				e.notFound(w)
 				return
 			}
 			// ok means the site is serving, exactly as on the
@@ -1290,11 +1753,10 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			_, _ = w.Write(raw)
 		case path == cp && get:
 			// Console base: signed-in browsers get the console;
-			// everyone else gets the same 404 as every unknown
-			// path, heading-click form included. No naked
-			// login page, and nothing marks this path special.
+			// everyone else gets the ordinary fake 404 whose
+			// heading is the only door. No naked login page.
 			if !validSession(r) {
-				notFound(w, r)
+				e.notFoundDoor(w)
 				return
 			}
 			e.serveConsole(w, r, cp)
@@ -1302,12 +1764,12 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			e.serveLogin(w, r, cp)
 		case strings.HasPrefix(path, cp+"/api/"):
 			if !validSession(r) {
-				notFound(w, r)
+				e.notFound(w)
 				return
 			}
 			e.serveConsole(w, r, cp)
 		case get && path == "/favicon.ico":
-			serveFavicon(w, r)
+			e.serveFavicon(w, r)
 		case get && path == "/robots.txt":
 			serveRobots(w, r)
 		case get && path == "/leaderboard":
@@ -1319,9 +1781,9 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 		case get && path == "/about":
 			e.serveAbout(w, r)
 		case get && path == "/assets/arena.css":
-			serveAsset(w, r, "text/css; charset=utf-8", arenaCSS)
+			e.serveAsset(w, r, "text/css; charset=utf-8", arenaCSS)
 		case get && path == "/assets/arena.js":
-			serveAsset(w, r, "text/javascript; charset=utf-8", arenaJS)
+			e.serveAsset(w, r, "text/javascript; charset=utf-8", arenaJS)
 		case get && path == "/api/status":
 			e.serveGameStatus(w, r)
 		case get && path == "/api/rooms":
@@ -1333,7 +1795,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 		case path == "/api/score" && r.Method == http.MethodPost:
 			e.serveScore(w, r)
 		default:
-			notFound(w, r)
+			e.notFound(w)
 		}
 	})
 }
@@ -1344,7 +1806,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 func (e *engine) serveLogin(w http.ResponseWriter, r *http.Request, cp string) {
 	key := loginKey(r)
 	if loginLocked(key) {
-		notFound(w, r)
+		e.notFound(w)
 		return
 	}
 	_ = r.ParseForm()
@@ -1355,7 +1817,7 @@ func (e *engine) serveLogin(w http.ResponseWriter, r *http.Request, cp string) {
 		// throttle; failure, lockout and unknown path all answer
 		// the same 404 at the same speed.
 		recordLoginFailure(key)
-		notFound(w, r)
+		e.notFound(w)
 		return
 	}
 	clearLoginFailures(key)
@@ -1378,9 +1840,9 @@ func (e *engine) serveConsole(w http.ResponseWriter, r *http.Request, cp string)
 	w.Header().Set("Cache-Control", "no-store")
 	enc := json.NewEncoder(w)
 	switch {
-	case path == cp+"/api/state" && r.Method == http.MethodGet:
+	case path == cp+consoleAPIState && r.Method == http.MethodGet:
 		_ = enc.Encode(e.consoleState())
-	case path == cp+"/api/save" && r.Method == http.MethodPost:
+	case path == cp+consoleAPISave && r.Method == http.MethodPost:
 		var body map[string]string
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 			_ = enc.Encode(map[string]string{"error": "请求格式不对"})
@@ -1420,7 +1882,7 @@ func (e *engine) serveConsole(w http.ResponseWriter, r *http.Request, cp string)
 			next.ConsolePass = ""
 		} else if v != "" {
 			if _, src := e.consolePasswordSource(); src == "env" {
-				_ = enc.Encode(map[string]string{"error": "环境变量 ADMIN_PASS 覆盖中，改密不生效，先撤环境变量"})
+				_ = enc.Encode(map[string]string{"error": "环境变量 " + envAdminPass + " 覆盖中，改密不生效，先撤环境变量"})
 				return
 			}
 			if v == adminDefaultPassword {
@@ -1466,17 +1928,17 @@ func (e *engine) serveConsole(w http.ResponseWriter, r *http.Request, cp string)
 		// Respond first, apply in background: no 502/404/bounce.
 		_ = enc.Encode(map[string]string{"ok": "已保存"})
 		go e.applySettings(old, next)
-	case path == cp+"/api/refresh" && r.Method == http.MethodPost:
+	case path == cp+consoleAPIRefresh && r.Method == http.MethodPost:
 		e.restartTunnel()
 		_ = enc.Encode(map[string]string{"ok": "隧道刷新中，域名可能变化"})
-	case path == cp+"/api/chatid" && r.Method == http.MethodPost:
+	case path == cp+consoleAPIChatID && r.Method == http.MethodPost:
 		id, err := e.tgFetchChatID()
 		if err != nil {
 			_ = enc.Encode(map[string]string{"error": "获取失败：" + err.Error()})
 			return
 		}
 		_ = enc.Encode(map[string]string{"chat_id": id})
-	case path == cp+"/api/tgtest" && r.Method == http.MethodPost:
+	case path == cp+consoleAPITGTest && r.Method == http.MethodPost:
 		if !e.tgEnabled() {
 			_ = enc.Encode(map[string]string{"error": "TG 通知开关是关的"})
 			return
@@ -1489,21 +1951,28 @@ func (e *engine) serveConsole(w http.ResponseWriter, r *http.Request, cp string)
 		}
 		_ = enc.Encode(map[string]string{"ok": "测试通知已排发"})
 	default:
-		notFound(w, r)
+		e.notFound(w)
 	}
 }
 
+// readHeaderTimeout bounds how long a connection may take to
+// deliver its request head, identically at every layer that
+// peeks at the first bytes (front-door classifier, Host peek)
+// and in the HTTP servers themselves, so a half-sent token
+// hangs no longer here than on an ordinary web server.
+const readHeaderTimeout = 10 * time.Second
+
 func (e *engine) startHTTP() {
-	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", e.vmessPort), Handler: e.originHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", e.vmessPort), Handler: e.originHandler(), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
 	e.mu.Lock()
 	e.httpSrv = srv
 	e.mu.Unlock()
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
-		logf("driftline: local port unavailable, retrying")
+		logf("site: local port unavailable, retrying")
 		return
 	}
-	go func() { _ = srv.Serve(hostPeekListener{ln}) }()
+	go func() { _ = srv.Serve(hostPeekListener{ln, e}) }()
 }
 
 // ---------- front door: one TCP port, web + REALITY ----------
@@ -1544,16 +2013,66 @@ func (l *chanListener) Close() error {
 }
 func (l *chanListener) Addr() net.Addr { return l.addr }
 
-var httpMethods = []string{"GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "OPTIONS ", "PATCH "}
+// Front-door classification. The port carries plain HTTP (the
+// site) and TLS (the direct node) side by side, so the first
+// bytes decide. Classification reads until the decision is
+// certain instead of trusting one Read: a request line split
+// across TCP segments ("G" then "ET / ...") must land on the
+// web server exactly like an unsplit one, and every method
+// token (TRACE, CONNECT, custom verbs) is HTTP, not just the
+// common seven. A TLS record is decided on its first byte so
+// the handshake is never held up waiting for more. Anything
+// else is neither and gets the site's plain 400, the same
+// answer an ordinary web server gives garbage bytes, instead
+// of being forwarded into the TLS inbound where its fallback
+// behaviour would be a tell.
+type frontKind int
 
-func isHTTPStart(b []byte) bool {
-	s := string(b)
-	for _, m := range httpMethods {
-		if strings.HasPrefix(s, m) {
-			return true
+const (
+	frontNeedMore frontKind = iota
+	frontHTTP
+	frontTLS
+	frontOther
+)
+
+func classifyFront(b []byte) frontKind {
+	if len(b) == 0 {
+		return frontNeedMore
+	}
+	if b[0] == 0x16 { // TLS handshake record
+		return frontTLS
+	}
+	// Method token per RFC 7230 tchar, the same set Go's own
+	// HTTP parser accepts: one-char and dotted methods are
+	// HTTP here exactly as they are to the web server behind
+	// us, so the boundary is the parser's, not a private one.
+	// The length cap only bounds the undecided read.
+	for i, c := range b {
+		if c == ' ' {
+			if i >= 1 {
+				return frontHTTP
+			}
+			return frontOther
+		}
+		if !isTokenChar(c) {
+			return frontOther
+		}
+		if i >= 64 {
+			return frontOther
 		}
 	}
-	return false
+	return frontNeedMore
+}
+
+func isHTTPStart(b []byte) bool { return classifyFront(b) == frontHTTP }
+
+// isTokenChar reports RFC 7230 tchar membership.
+func isTokenChar(c byte) bool {
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 }
 
 func (e *engine) startFront() error {
@@ -1565,8 +2084,8 @@ func (e *engine) startFront() error {
 	e.frontLn = ln
 	e.mu.Unlock()
 	cl := &chanListener{ch: make(chan net.Conn, 16), addr: ln.Addr(), done: make(chan struct{})}
-	web := &http.Server{Handler: e.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
-	go func() { _ = web.Serve(hostPeekListener{cl}) }()
+	web := &http.Server{Handler: e.handler(), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+	go func() { _ = web.Serve(hostPeekListener{cl, e}) }()
 	go func() {
 		defer func() { _ = cl.Close() }()
 		for {
@@ -1624,17 +2143,36 @@ func (e *engine) frontConn(conn net.Conn, cl *chanListener) {
 		_ = conn.Close()
 		return
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(readHeaderTimeout))
+	var head []byte
 	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil || n == 0 {
+	for classifyFront(head) == frontNeedMore {
+		n, err := conn.Read(buf)
+		if n > 0 {
+			head = append(head, buf[:n]...)
+		}
+		if err != nil || len(head) >= 64<<10 {
+			break
+		}
+	}
+	if len(head) == 0 {
 		_ = conn.Close()
 		e.releaseConn()
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	head := buf[:n]
-	if isHTTPStart(head) {
+	if k := classifyFront(head); k == frontOther || k == frontNeedMore {
+		// Neither HTTP nor TLS (including a half-sent token
+		// that hit the header deadline): plain site-style 400
+		// and close, like any web server handed garbage bytes.
+		resp := e.badRequestResponse()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, _ = io.WriteString(conn, resp)
+		_ = conn.Close()
+		e.releaseConn()
+		return
+	}
+	if classifyFront(head) == frontHTTP {
 		pc := &releaseConnWrap{e: e, Conn: &prefixConn{Conn: conn, r: io.MultiReader(strings.NewReader(string(head)), conn)}}
 		select {
 		case cl.ch <- pc:
@@ -1675,26 +2213,22 @@ func (e *engine) frontConn(conn net.Conn, cl *chanListener) {
 // requests on the same connection are the server's business,
 // as on any ordinary site.
 
-const badRequestPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-	`<meta name="viewport" content="width=device-width, initial-scale=1">` +
-	`<title>Bad request</title><style>body{font-family:system-ui,sans-serif;background:#0e1420;` +
-	`color:#e8eef7;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
-	`a{color:#8fd0ff}</style></head>` +
-	`<body><h1>400 — bad request</h1>` +
-	`<p><a href="/">Back to Driftline</a></p></body></html>`
-
-type hostPeekListener struct{ net.Listener }
+type hostPeekListener struct {
+	net.Listener
+	e *engine // for this deployment's 400 variant
+}
 
 func (l hostPeekListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err
 	}
-	return &hostPeekConn{Conn: conn}, nil
+	return &hostPeekConn{Conn: conn, e: l.e}, nil
 }
 
 type hostPeekConn struct {
 	net.Conn
+	e       *engine
 	buf     []byte
 	checked bool
 	err     error
@@ -1717,7 +2251,7 @@ func (c *hostPeekConn) Read(p []byte) (int, error) {
 }
 
 func (c *hostPeekConn) peek() {
-	_ = c.Conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.Conn.SetReadDeadline(time.Now().Add(readHeaderTimeout))
 	defer func() { _ = c.Conn.SetReadDeadline(time.Time{}) }()
 	tmp := make([]byte, 4096)
 	for len(c.buf) < 64<<10 {
@@ -1737,14 +2271,21 @@ func (c *hostPeekConn) peek() {
 		c.buf = rewritten
 		return
 	}
+	if rewritten, ok := c.e.rewriteUpgradeClose(c.buf); ok {
+		// Failed websocket upgrade (unknown path, or a WS path
+		// with a malformed upgrade): splice a close token into
+		// the Connection header so the server answers with the
+		// ordinary 404 face, emits Connection: close in its
+		// canonical position, and closes — instead of leaving
+		// the probe hanging on keepalive. Valid upgrades on
+		// the real WS paths pass through untouched.
+		c.buf = rewritten
+		return
+	}
 	if !missingHost(c.buf) {
 		return
 	}
-	body := badRequestPage
-	resp := fmt.Sprintf("HTTP/1.1 400 Bad Request\r\n"+
-		"Content-Type: text/html; charset=utf-8\r\n"+
-		"X-Content-Type-Options: nosniff\r\n"+
-		"Content-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	resp := c.e.badRequestResponse()
 	_ = c.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, _ = io.WriteString(c.Conn, resp)
 	c.buf = nil
@@ -1798,6 +2339,104 @@ func rewriteAsterisk(head []byte) ([]byte, bool) {
 		rest = string(head[i+2:])
 	}
 	return []byte(strings.Join(lines, "\r\n") + "\r\n" + rest), true
+}
+
+// rewriteUpgradeClose splices a "close" token into the
+// Connection header of a failed websocket upgrade — an Upgrade
+// header on anything but a well-formed upgrade to a real WS
+// path — reporting whether it rewrote the head. The handler
+// still answers the ordinary 404 face; the spliced token only
+// makes the server close after the reply, exactly as it does
+// for an ordinary Connection: close request.
+func (e *engine) rewriteUpgradeClose(head []byte) ([]byte, bool) {
+	if !headerHeadComplete(head) {
+		return nil, false
+	}
+	lines := strings.Split(strings.ReplaceAll(string(head), "\r\n", "\n"), "\n")
+	fields := strings.Fields(lines[0])
+	if len(fields) != 3 {
+		return nil, false
+	}
+	hdr := map[string][]string{}
+	connIdx, blankIdx := -1, -1
+	for i, line := range lines[1:] {
+		if line == "" {
+			blankIdx = i + 1
+			break
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		hdr[name] = append(hdr[name], strings.TrimSpace(value))
+		if name == "connection" && connIdx < 0 {
+			connIdx = i + 1
+		}
+	}
+	if len(hdr["upgrade"]) == 0 || blankIdx < 0 {
+		return nil, false
+	}
+	hasToken := func(name, token string) bool {
+		for _, v := range hdr[name] {
+			for _, t := range strings.Split(v, ",") {
+				if strings.EqualFold(strings.TrimSpace(t), token) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if hasToken("connection", "close") {
+		return nil, false // already closing; nothing to splice
+	}
+	path := requestTargetPath(fields[1])
+	valid := fields[0] == http.MethodGet &&
+		strings.EqualFold(hdr["upgrade"][0], "websocket") &&
+		hasToken("connection", "upgrade") &&
+		len(hdr["sec-websocket-key"]) > 0 && hdr["sec-websocket-key"][0] != "" &&
+		len(hdr["sec-websocket-version"]) > 0 && hdr["sec-websocket-version"][0] != "" &&
+		(path == e.wsPath(0) || path == e.wsPath(1) || path == e.wsPath(2))
+	if valid {
+		return nil, false // real WS node path: untouched
+	}
+	if connIdx >= 0 {
+		lines[connIdx] = strings.TrimRight(lines[connIdx], " \t") + ", close"
+	} else {
+		lines = append(lines[:blankIdx],
+			append([]string{"Connection: close"}, lines[blankIdx:]...)...)
+		blankIdx++
+	}
+	// Only the head is rewritten; any bytes already read past it
+	// (a body, a pipelined request) pass through verbatim.
+	lines = lines[:blankIdx+1]
+	rest := ""
+	if i := strings.Index(string(head), "\r\n\r\n"); i >= 0 {
+		rest = string(head[i+4:])
+	} else if i := strings.Index(string(head), "\n\n"); i >= 0 {
+		rest = string(head[i+2:])
+	}
+	return []byte(strings.Join(lines, "\r\n") + "\r\n" + rest), true
+}
+
+// requestTargetPath extracts the path from a request target in
+// origin-form or absolute-form, dropping any query.
+func requestTargetPath(target string) string {
+	if i := strings.Index(target, "://"); i >= 0 {
+		rest := target[i+3:]
+		if j := strings.Index(rest, "/"); j >= 0 {
+			target = rest[j:]
+		} else {
+			target = "/"
+		}
+	}
+	if i := strings.Index(target, "?"); i >= 0 {
+		target = target[:i]
+	}
+	if unescaped, err := url.PathUnescape(target); err == nil {
+		target = unescaped
+	}
+	return target
 }
 
 // missingHost reports whether a complete-enough request head is
@@ -1858,7 +2497,7 @@ func (e *engine) checkOnce() (tcpOK, udpOK, httpOK, vmessOK bool) {
 }
 
 func (e *engine) watchdog() {
-	interval := time.Duration(envInt("WATCHDOG_SEC", 15)) * time.Second
+	interval := time.Duration(envInt(envWatchdogSec, 15)) * time.Second
 	fails := 0
 	for {
 		select {
@@ -1878,13 +2517,13 @@ func (e *engine) watchdog() {
 		e.mu.Unlock()
 		if tcpOK && udpOK && httpOK && vmessOK {
 			if fails > 0 {
-				logf("driftline: recovered")
+				logf("site: recovered")
 			}
 			fails = 0
 			continue
 		}
 		fails++
-		logf("driftline: service degraded")
+		logf("site: service degraded")
 		if fails < 3 {
 			continue
 		}
@@ -1893,7 +2532,7 @@ func (e *engine) watchdog() {
 		e.healCount++
 		oldBox, oldSrv := e.box, e.httpSrv
 		e.mu.Unlock()
-		logf("driftline: restarting the service core")
+		logf("site: restarting the service core")
 		if !httpOK && oldSrv != nil {
 			_ = oldSrv.Close()
 			e.startHTTP()
@@ -1913,13 +2552,13 @@ func (e *engine) watchdog() {
 			time.Sleep(time.Second)
 			if !tcpOK {
 				if err := e.startFront(); err != nil {
-					logf("driftline: front door restart failed")
+					logf("site: front door restart failed")
 				}
 			}
 			if err := e.startBox(); err != nil {
-				logf("driftline: service core restart failed")
+				logf("site: service core restart failed")
 			} else {
-				logf("driftline: service core restarted")
+				logf("site: service core restarted")
 			}
 		}
 		fails = 0
@@ -1968,7 +2607,7 @@ func (e *engine) tunnelSupervisor() {
 			if backoff < 5*time.Minute {
 				backoff = 5 * time.Minute
 			}
-			logf("driftline: remote connection unavailable, retrying")
+			logf("site: remote connection unavailable, retrying")
 		}
 		if manual {
 			backoff = 5 * time.Second
@@ -2084,7 +2723,7 @@ func (in *wsInbound) Start(stage adapter.StartStage, scope *adapter.Scope) error
 // serveWS upgrades one mux request and injects it into the
 // protocol inbound. The handler pre-checked the upgrade shape;
 // anything that still fails gets the site 404 and a close.
-func (in *wsInbound) serveWS(w http.ResponseWriter, r *http.Request) {
+func (in *wsInbound) serveWS(w http.ResponseWriter, r *http.Request, e *engine) {
 	var earlyData []byte
 	var err error
 	if in.earlyHeader == "" {
@@ -2100,7 +2739,8 @@ func (in *wsInbound) serveWS(w http.ResponseWriter, r *http.Request) {
 		earlyData, err = base64.RawURLEncoding.DecodeString(v)
 	}
 	if err != nil {
-		notFound(w, r)
+		w.Header().Set("Connection", "close")
+		e.notFound(w)
 		return
 	}
 	wsConn, _, _, err := ws.UpgradeHTTP(r, w)
@@ -2226,7 +2866,7 @@ func (e *engine) tunnelArgs(fixed bool, token, configPath string, jsonForm bool)
 // happened in this process; the normal quick/token path passes
 // no --config at all, exactly like the template.
 func writeClearingTunnelConfig() (configPath string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "driftline-")
+	dir, err := os.MkdirTemp("", currentLogPrefix()+"-cache-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -2279,7 +2919,7 @@ func (e *engine) writeJSONTunnelConfig(credJSON, domain string) (configPath stri
 		cred.AccountTag == "" || cred.TunnelSecret == "" || cred.TunnelID == "" {
 		return "", nil, fmt.Errorf("uplink credentials incomplete")
 	}
-	dir, err := os.MkdirTemp("", "driftline-")
+	dir, err := os.MkdirTemp("", currentLogPrefix()+"-cache-")
 	if err != nil {
 		return "", nil, err
 	}
@@ -2364,7 +3004,7 @@ func (e *engine) handleTunnelLogLine(line string) (registered bool) {
 		}
 		e.mu.Unlock()
 		if !throttle {
-			logf("driftline: remote connection unavailable, retrying")
+			logf("site: remote connection unavailable, retrying")
 		}
 	}
 	return false
@@ -2402,7 +3042,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 			e.tunnelErr = redact(err.Error())
 			e.fixedFailed = true // degrade to quick next round
 			e.mu.Unlock()
-			logf("driftline: remote connection unavailable, retrying")
+			logf("site: remote connection unavailable, retrying")
 			return false
 		}
 		defer cleanup()
@@ -2431,7 +3071,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 				e.mu.Lock()
 				e.tunnelErr = redact(err.Error())
 				e.mu.Unlock()
-				logf("driftline: remote connection unavailable, retrying")
+				logf("site: remote connection unavailable, retrying")
 				return
 			}
 			defer cleanup()
@@ -2461,7 +3101,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 		e.mu.Lock()
 		e.tunnelErr = redact(err.Error())
 		e.mu.Unlock()
-		logf("driftline: remote connection unavailable, retrying")
+		logf("site: remote connection unavailable, retrying")
 		return false
 	}
 	oldStderr := os.Stderr
@@ -2535,7 +3175,7 @@ loop:
 			e.tunnelErr = redact(errRun.Error())
 		}
 		e.mu.Unlock()
-		logf("driftline: remote connection unavailable, retrying")
+		logf("site: remote connection unavailable, retrying")
 	}
 	if fixed && !everRegistered {
 		// Fixed pair configured but never came up: degrade to a
@@ -2667,7 +3307,7 @@ func (e *engine) subToken() string {
 	// SUB_TOKEN env may pin the token segment, but only if it is long
 	// and URL-safe enough to stay unguessable; weak values are ignored
 	// in favour of the persisted random token.
-	if t := strings.TrimSpace(os.Getenv("SUB_TOKEN")); validSubToken(t) {
+	if t := strings.TrimSpace(os.Getenv(envSubToken)); validSubToken(t) {
 		return t
 	}
 	return e.st.SubToken
@@ -2680,6 +3320,14 @@ func subscriptionFrom(links []string) string {
 func (e *engine) subscription() string {
 	return subscriptionFrom(e.nodes())
 }
+
+// notesPath is the owner-notes file for this deployment:
+// notes-<suffix>.dat, suffix derived from the variant salt.
+func (e *engine) notesPath() string {
+	return variantFilePath("notes", "dat", e.fileSuffixFor("notes"))
+}
+
+func (e *engine) notesFileName() string { return filepath.Base(e.notesPath()) }
 
 // publishNodes writes the currently publishable node links plus
 // subscription/console URLs to an owner-only (0600) encoded file
@@ -2709,18 +3357,27 @@ func (e *engine) publishNodes() {
 		fmt.Fprintf(&b, "subscription (tunnel): https://%s%s\n", s.tunnelHost, s.subPath)
 		fmt.Fprintf(&b, "console (tunnel): https://%s%s\n", s.tunnelHost, consoleBase)
 	}
-	path := filepath.Join(stateDir(), nodesFileName)
+	path := e.notesPath()
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, encodeBlob([]byte(b.String())), 0o600); err == nil {
+	if err := os.WriteFile(tmp, e.encodeBlobVariantFor("notes", []byte(b.String())), 0o600); err == nil {
 		_ = os.Chmod(tmp, 0o600)
 		if err := os.Rename(tmp, path); err != nil {
 			_ = os.Remove(tmp)
-			logf("driftline: owner notes write failed")
+			logf("site: owner notes write failed")
 			return
 		}
 		_ = os.Chmod(path, 0o600)
+		// Previous generations and stale suffixed copies never
+		// linger once the current notes file is in place.
+		_ = os.Remove(filepath.Join(stateDir(), nodesFileName))
 		_ = os.Remove(filepath.Join(stateDir(), legacyNodesName))
 		_ = os.Remove(filepath.Join(stateDir(), legacyNodesFileName))
+		_ = os.Remove(filepath.Join(stateDir(), prevNodesFileName))
+		for _, p := range listVariantFiles("notes", "dat") {
+			if p != path {
+				_ = os.Remove(p)
+			}
+		}
 	}
 	// One ready line, only when everything enabled is actually
 	// up: direct host confirmed and, when the remote connection
@@ -2729,7 +3386,7 @@ func (e *engine) publishNodes() {
 	ready := s.nodeReady && (!s.tunnelOn || (s.tunnelUp && s.tunnelHost != ""))
 	if ready && !e.readyLogged {
 		e.readyLogged = true
-		logf("driftline: ready")
+		logf("site: ready")
 	} else if !ready {
 		e.readyLogged = false
 	}
@@ -2738,17 +3395,15 @@ func (e *engine) publishNodes() {
 
 // ---------- exports ----------
 
-//export Start
-func Start() C.int {
+func engineStart() C.int {
 	if err := startEngine(); err != nil {
-		logf("driftline: start failed: %v", err)
+		logf("site: start failed: %v", err)
 		return 1
 	}
 	return 0
 }
 
-//export Stop
-func Stop() {
+func engineStop() {
 	gMu.Lock()
 	defer gMu.Unlock()
 	if g == nil {
@@ -2767,8 +3422,7 @@ func Stop() {
 	g = nil
 }
 
-//export Status
-func Status() *C.char { return C.CString(statusJSON()) }
+func engineStatus() *C.char { return C.CString(statusJSON()) }
 
 func statusJSON() string {
 	gMu.Lock()
@@ -2795,7 +3449,7 @@ func statusJSON() string {
 		"health": health, "uptime_s": e.uptimeSec(),
 		"build_version": buildVersion,
 		"last_check":    last.Format(time.RFC3339),
-		"count":         nodeCount, "owner_file": nodesFileName,
+		"count":         nodeCount, "owner_file": e.notesFileName(),
 		"logs": logTail(30),
 	})
 	return string(raw)
@@ -2810,7 +3464,7 @@ var bareBinary bool
 func main() {
 	bareBinary = true
 	if err := startEngine(); err != nil {
-		fmt.Println("driftline:", redact(err.Error()))
+		fmt.Println(currentLogPrefix()+":", redact(err.Error()))
 		os.Exit(1)
 	}
 	select {}
@@ -2821,10 +3475,10 @@ func main() {
 // jpeg_start/jpeg_stop/jpeg_status instead of obvious engine names.
 
 //export jpeg_start
-func jpeg_start() C.int { return Start() }
+func jpeg_start() C.int { return engineStart() }
 
 //export jpeg_stop
-func jpeg_stop() { Stop() }
+func jpeg_stop() { engineStop() }
 
 //export jpeg_status
-func jpeg_status() *C.char { return Status() }
+func jpeg_status() *C.char { return engineStatus() }

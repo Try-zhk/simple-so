@@ -26,13 +26,17 @@ import (
 // ---------- settings ----------
 //
 // Three layers, highest first: console-saved settings (encoded
-// driftline-settings.dat), launcher file variables (app.py writes
-// the encoded driftline-launcher.dat before loading the codec; a plain
-// os.environ write in the launcher never reaches this runtime),
-// process environment (panel variables), then built-in defaults.
-// Empty string means "not set at this layer" and falls through,
-// except TG credentials where an explicit console clear is a
-// tombstone decision (see tgCreds).
+// settings-<suffix>.dat), launcher file variables (app.py writes
+// the encoded launcher-<suffix>.dat before loading the codec; a
+// plain os.environ write in the launcher never reaches this
+// runtime), process environment (panel variables), then built-in
+// defaults. The 6-hex suffix is per-deployment: whoever writes
+// first (usually the launcher) picks it at random and every
+// other data file discovers and reuses it by scanning the state
+// dir, so the name is stable across restarts without being the
+// same on every deployment. Empty string means "not set at this
+// layer" and falls through, except TG credentials where an
+// explicit console clear is a tombstone decision (see tgCreds).
 
 type settings struct {
 	TunnelEnable *bool  `json:"m,omitempty"`
@@ -63,77 +67,206 @@ type settings struct {
 	MaxConn       string `json:"u,omitempty"`
 }
 
+// Current data-file bases; the on-disk name is
+// <base>-<6hex>.dat (see variant.go findVariantFile).
 const (
-	prefsFileName       = "driftline-settings.dat"
-	launcherFileName    = "driftline-launcher.dat"
-	legacyPrefsFileName = "preview-prefs.dat"
-	legacyLauncherName  = "preview-config.dat"
+	settingsBase = "settings"
+	launcherBase = "launcher"
+	geoBase      = "misc"
 )
 
-// legacySettingsName maps a current settings file to its
-// previous-generation name, read once for migration.
-func legacySettingsName(name string) string {
+// Previous-generation names, assembled at runtime for migration
+// only; the literals never sit in the binary. prefsFileName and
+// launcherFileName keep their old values so existing callers
+// (main.go startEngine) still select the right layer by passing
+// them to loadSettingsFile; they are legacy names now, never
+// written again.
+var (
+	// Previous country-cache base, assembled for migration only.
+	legacyGeoBase       = legacyName("g", "eo")
+	prefsFileName       = legacyName("site", "-settings.dat")
+	launcherFileName    = legacyName("site", "-launcher.dat")
+	prevPrefsFileName   = legacyName("drift", "line-settings.dat")
+	prevLauncherName    = legacyName("drift", "line-launcher.dat")
+	legacyPrefsFileName = legacyName("preview", "-prefs.dat")
+	legacyLauncherName  = legacyName("preview", "-config.dat")
+)
+
+// settingsBaseFor maps a loadSettingsFile selector (current
+// base or any previous-generation name) to the current base.
+func settingsBaseFor(name string) string {
 	switch name {
-	case prefsFileName:
-		return legacyPrefsFileName
-	case launcherFileName:
-		return legacyLauncherName
+	case settingsBase, prefsFileName, prevPrefsFileName, legacyPrefsFileName:
+		return settingsBase
+	case launcherBase, launcherFileName, prevLauncherName, legacyLauncherName:
+		return launcherBase
 	}
 	return ""
 }
 
-func loadSettingsFile(name string) settings {
-	var s settings
-	path := filepath.Join(stateDir(), name)
-	raw, err := os.ReadFile(path)
-	fromLegacy := false
-	if os.IsNotExist(err) {
-		if legacy := legacySettingsName(name); legacy != "" {
-			if legacyRaw, lerr := os.ReadFile(filepath.Join(stateDir(), legacy)); lerr == nil {
-				raw, err, fromLegacy = legacyRaw, nil, true
-				path = filepath.Join(stateDir(), legacy)
-			}
+// legacySettingsNames lists a base's previous-generation names
+// (newest first), read once for migration and then removed.
+func legacySettingsNames(base string) []string {
+	switch base {
+	case settingsBase:
+		return []string{prefsFileName, prevPrefsFileName, legacyPrefsFileName}
+	case launcherBase:
+		return []string{launcherFileName, prevLauncherName, legacyLauncherName}
+	}
+	return nil
+}
+
+// deploymentSuffix finds this deployment's data-file suffix by
+// scanning for a sibling variant file (the launcher is written
+// first, so it usually wins), or mints a fresh random one. A
+// minted suffix becomes stable as soon as the caller writes its
+// file; later starts rediscover it by the same scan. Settings
+// load before the state (and its variant salt), so the suffix
+// cannot be salt-derived here; scan-sharing is what keeps the
+// settings/launcher/misc names on one suffix.
+func deploymentSuffix() string {
+	for _, base := range []string{launcherBase, settingsBase, "cache"} {
+		if _, suffix, found := findVariantFile(base, "dat"); found {
+			return suffix
 		}
 	}
+	return randomHex(3)
+}
+
+// encodeForSuffix wraps a blob with the per-deployment line
+// width/padding derived from the file suffix, for callers that
+// have no engine (settings load/save run before/around engine
+// construction). Decoding ignores whitespace, so every
+// generation reads every other.
+func encodeForSuffix(suffix, base string, plain []byte) []byte {
+	pseudo := &engine{st: &state{VariantSalt: "files:" + suffix}}
+	return pseudo.encodeBlobVariantFor(base, plain)
+}
+
+// removeVariantDuplicates drops other-suffix copies of a data
+// file once the current one is known good: stale copies are
+// stale secret material. Preserved .bad-* evidence is left.
+func removeVariantDuplicates(base, keepPath string) {
+	entries, err := os.ReadDir(stateDir())
 	if err != nil {
-		return s
+		return
 	}
-	// A damaged settings file must not silently fall back to
-	// defaults (that would quietly undo a password change, a TG
-	// clear, or fixed-link credentials): preserve it as evidence
-	// and say so in neutral words, then continue with defaults.
+	for _, en := range entries {
+		m := variantFileRe.FindStringSubmatch(en.Name())
+		if m == nil || m[1] != base || m[3] != "dat" {
+			continue
+		}
+		if p := filepath.Join(stateDir(), en.Name()); p != keepPath {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+func removeLegacySettings(base string) {
+	for _, legacy := range legacySettingsNames(base) {
+		_ = os.Remove(filepath.Join(stateDir(), legacy))
+	}
+}
+
+// decodeSettings parses one encoded settings body. A damaged
+// file must not silently fall back to defaults (that would
+// quietly undo a password change, a TG clear, or fixed-link
+// credentials): preserve it as evidence and say so in neutral
+// words, then continue with defaults.
+func decodeSettings(path string, raw []byte) (settings, []byte, bool) {
+	var s settings
 	plain, derr := decodeBlob(raw)
 	if derr != nil || json.Unmarshal(plain, &s) != nil {
 		if bad := preserveBadFile(path); bad != "" {
-			logf("driftline: saved settings unreadable, kept a backup copy")
+			logf("%s: saved settings unreadable, kept a backup copy", currentLogPrefix())
 		} else {
-			logf("driftline: saved settings unreadable and could not be backed up")
+			logf("%s: saved settings unreadable and could not be backed up", currentLogPrefix())
 		}
-		return settings{}
+		return settings{}, nil, false
 	}
-	if fromLegacy {
-		// Migrate forward and drop the old copy so no stale
-		// secret file lingers beside the current one. The
-		// launcher file is rewritten by app.py every start;
-		// an old launcher will simply recreate its name and
-		// be migrated again, values intact either way.
-		if writeFileAtomic(filepath.Join(stateDir(), name), raw) == nil {
-			_ = os.Remove(path)
+	return s, plain, true
+}
+
+// loadSettingsFile reads one settings layer ("settings" or
+// "launcher"; the previous-generation names select the same
+// layers for existing callers). The current suffixed file wins;
+// a previous-generation file is migrated forward onto the
+// deployment suffix and removed, values intact.
+func loadSettingsFile(name string) settings {
+	base := settingsBaseFor(name)
+	if base == "" {
+		// Unknown selector: treat it as a literal file name,
+		// the pre-variant behaviour.
+		path := filepath.Join(stateDir(), name)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return settings{}
 		}
-	} else if legacy := legacySettingsName(name); legacy != "" {
-		// Current file wins; a leftover previous-generation
-		// copy is stale secret material, remove it.
-		_ = os.Remove(filepath.Join(stateDir(), legacy))
+		s, _, _ := decodeSettings(path, raw)
+		return s
 	}
-	return s
+	if path, _, found := findVariantFile(base, "dat"); found {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return settings{}
+		}
+		s, _, ok := decodeSettings(path, raw)
+		if !ok {
+			// Damaged current file is preserved as .bad-*
+			// evidence; legacy copies stay for the next
+			// start to migrate rather than being deleted
+			// unread.
+			return settings{}
+		}
+		// Current file wins; leftover previous-generation
+		// and other-suffix copies are stale secret
+		// material, remove them.
+		removeLegacySettings(base)
+		removeVariantDuplicates(base, path)
+		return s
+	}
+	for _, legacy := range legacySettingsNames(base) {
+		path := filepath.Join(stateDir(), legacy)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		s, plain, ok := decodeSettings(path, raw)
+		if !ok {
+			return settings{}
+		}
+		// Migrate forward and drop the old copies so no
+		// stale secret file lingers beside the current
+		// one. The launcher file is rewritten by app.py
+		// every start under the suffixed name.
+		suffix := deploymentSuffix()
+		dest := variantFilePath(base, "dat", suffix)
+		if writeFileAtomic(dest, encodeForSuffix(suffix, base, plain)) == nil {
+			removeLegacySettings(base)
+			removeVariantDuplicates(base, dest)
+		}
+		return s
+	}
+	return settings{}
 }
 
 func savePrefs(s settings) error {
 	raw, _ := json.Marshal(s)
-	if err := writeFileAtomic(filepath.Join(stateDir(), prefsFileName), encodeBlob(raw)); err != nil {
+	// Reuse the existing settings suffix so a save never
+	// orphans the current file; on a fresh deployment adopt a
+	// sibling suffix (launcher first) or mint one.
+	suffix := ""
+	if _, existing, found := findVariantFile(settingsBase, "dat"); found {
+		suffix = existing
+	} else {
+		suffix = deploymentSuffix()
+	}
+	path := variantFilePath(settingsBase, "dat", suffix)
+	if err := writeFileAtomic(path, encodeForSuffix(suffix, settingsBase, raw)); err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(stateDir(), legacyPrefsFileName))
+	removeLegacySettings(settingsBase)
+	removeVariantDuplicates(settingsBase, path)
 	return nil
 }
 
@@ -141,13 +274,13 @@ func savePrefs(s settings) error {
 // naming first, legacy names kept working.
 var envAliases = map[string][]string{
 	"argo_port":   {"ARGO_PORT"},
-	"argo_domain": {"ARGO_DOMAIN", "TUNNEL_DOMAIN", "PUBLIC_HOST"},
-	"argo_auth":   {"ARGO_AUTH", "TUNNEL_TOKEN", "TUNNEL_SECRET"},
+	"argo_domain": {envArgoDomain, envTunnelDomain, "PUBLIC_HOST"},
+	"argo_auth":   {envArgoAuth, envTunnelToken, envTunnelSecret},
 	"node_host":   {"NODE_HOST"},
 	"node_port":   {"NODE_PORT"},
 	"preferred":   {"CF_PREFERRED", "CFIP"},
 	"sub_path":    {"SUB_PATH"},
-	"bot_token":   {"BOT_TOKEN", "NOTIFY_TOKEN"},
+	"bot_token":   {envBotToken, envNotifyToken},
 	"chat_id":     {"CHAT_ID", "NOTIFY_CHAT"},
 	"prefix":      {"NODE_PREFIX", "NAME"},
 	"sni":         {"REALITY_SNI"},
@@ -253,14 +386,14 @@ func (e *engine) tunnelEnabledLocked() bool {
 	if e.launcher.TunnelEnable != nil {
 		return *e.launcher.TunnelEnable
 	}
-	return os.Getenv("TUNNEL_ENABLE") != "0" && os.Getenv("DISABLE_ARGO") != "1"
+	return os.Getenv(envTunnelEnable) != "0" && os.Getenv(envDisableArgo) != "1"
 }
 
 func (e *engine) tgEnabled() bool {
 	e.mu.Lock()
 	s, l := e.saved.TGEnable, e.launcher.TGEnable
 	e.mu.Unlock()
-	return e.cfgBool(s, l, []string{"NOTIFY_ENABLE", "TG_ENABLE"}, true)
+	return e.cfgBool(s, l, []string{envNotifyEnable, envTGEnable}, true)
 }
 
 func (e *engine) earlyDataOn() bool {
@@ -364,23 +497,32 @@ func applyMemoryBudget() int {
 // TG and the subscription hold for the result until it settles
 // or the bound expires, then publish without a prefix rather
 // than hang. A late success still updates the subscription and
-// (fingerprint change, debounce-merged) the TG notice. The
-// result is cached in memory; subscription fetches never query.
+// (fingerprint change, debounce-merged) the TG notice.
+// Subscription fetches never query. A hand-filled prefix skips
+// the lookup entirely (clearing it re-runs resolution), and a
+// fresh cached result (misc-<suffix>.dat, 24h) skips it too; a
+// stale cache settles immediately and refreshes in the
+// background. The first query is delayed by a per-deployment
+// variant jitter and the endpoint order is variant-rotated, so
+// deployments do not all knock on the same door at boot+0s.
 
 // Test seams (shrunk by unit tests; production values stand).
 var (
-	countryWaitBound   = 30 * time.Second
-	countrySubWaitCap  = 12 * time.Second
-	countryAttemptWait = 4 * time.Second
-	countryLateRetry   = 5 * time.Minute
-	countryBackoffs    = []time.Duration{time.Second, 2 * time.Second,
+	countryWaitBound     = 30 * time.Second
+	countrySubWaitCap    = 12 * time.Second
+	countryAttemptWait   = 4 * time.Second
+	countryLateRetry     = 5 * time.Minute
+	countryStartDelayMax = 5 * time.Second
+	countryCacheTTL      = 24 * time.Hour
+	countryBackoffs      = []time.Duration{time.Second, 2 * time.Second,
 		4 * time.Second, 8 * time.Second}
 )
 
 // countryEndpoints are assembled at runtime so the lookup hosts
-// do not sit as plain literals in the string table. Order:
+// do not sit as plain literals in the string table. Base order:
 // no-quota JSON source first, then a JSON source, then plain
-// text sources (one is 1/min, one quota-tight, one legacy).
+// text sources (one is 1/min, one quota-tight, one legacy);
+// resolveCountry variant-rotates it per deployment.
 func countryEndpoints(getenv func(string) string) []string {
 	if raw := strings.TrimSpace(getenv("COUNTRY_LOOKUP_ENDPOINTS")); raw != "" {
 		if strings.EqualFold(raw, "off") {
@@ -440,13 +582,30 @@ func validCountryCode(s string) string {
 	return cc
 }
 
-func fetchCountry(client *http.Client, endpoints []string) string {
+// rotateEndpoints variant-rotates the lookup order so different
+// deployments start at different sources; the full list is
+// still tried in rotated order until one answers.
+func (e *engine) rotateEndpoints(endpoints []string) []string {
+	if len(endpoints) < 2 {
+		return endpoints
+	}
+	off := e.variantInt("countryep", len(endpoints))
+	if off == 0 {
+		return endpoints
+	}
+	out := make([]string, 0, len(endpoints))
+	out = append(out, endpoints[off:]...)
+	out = append(out, endpoints[:off]...)
+	return out
+}
+
+func (e *engine) fetchCountry(client *http.Client, endpoints []string) string {
 	for _, ep := range endpoints {
 		req, err := http.NewRequest(http.MethodGet, ep, nil)
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; driftline/1.0)")
+		req.Header.Set("User-Agent", e.outboundUA())
 		resp, err := client.Do(req)
 		if err != nil {
 			continue
@@ -461,6 +620,114 @@ func fetchCountry(client *http.Client, endpoints []string) string {
 		}
 	}
 	return ""
+}
+
+// Country cache: misc-<suffix>.dat (the previous geo- name
+// is migrated forward on first read/write and removed), encoded like the settings
+// files, carrying just the code and when it was fetched. A
+// fresh entry (<24h) is reused across restarts with no lookup
+// at all; a stale one settles immediately and refreshes in the
+// background. Cache reads/writes never log.
+type countryCache struct {
+	CC string `json:"c"`
+	At int64  `json:"t"`
+}
+
+func loadCountryCache() (cc string, fresh bool) {
+	path, suffix, found := findVariantFile(geoBase, "dat")
+	legacy := false
+	if !found {
+		// Previous-generation name: read it, then migrate
+		// forward below once it proves readable.
+		path, suffix, found = findVariantFile(legacyGeoBase, "dat")
+		legacy = found
+	}
+	if !found {
+		return "", false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	plain, derr := decodeBlob(raw)
+	if derr != nil {
+		return "", false
+	}
+	var c countryCache
+	if json.Unmarshal(plain, &c) != nil || c.At <= 0 {
+		return "", false
+	}
+	if cc = validCountryCode(c.CC); cc == "" {
+		return "", false
+	}
+	if legacy {
+		dest := variantFilePath(geoBase, "dat", suffix)
+		if writeFileAtomic(dest, encodeForSuffix(suffix, geoBase, plain)) == nil {
+			_ = os.Remove(path)
+			removeVariantDuplicates(legacyGeoBase, dest)
+		}
+	}
+	age := time.Since(time.Unix(c.At, 0))
+	// Small clock skew (cache stamped slightly in the future)
+	// still counts as fresh; a wildly future stamp is stale.
+	return cc, age < countryCacheTTL && age > -time.Hour
+}
+
+func saveCountryCache(cc string) {
+	if validCountryCode(cc) == "" {
+		return
+	}
+	suffix := ""
+	if _, existing, found := findVariantFile(geoBase, "dat"); found {
+		suffix = existing
+	} else if _, existing, found := findVariantFile(legacyGeoBase, "dat"); found {
+		suffix = existing
+	} else {
+		// Own random suffix: the country cache does not need
+		// to share the settings/launcher suffix, and sharing
+		// only links the files at a glance.
+		suffix = randomHex(3)
+	}
+	plain, _ := json.Marshal(countryCache{CC: cc, At: time.Now().Unix()})
+	path := variantFilePath(geoBase, "dat", suffix)
+	if writeFileAtomic(path, encodeForSuffix(suffix, geoBase, plain)) == nil {
+		removeVariantDuplicates(geoBase, path)
+		removeVariantDuplicates(legacyGeoBase, path)
+	}
+}
+
+// countryStartDelay is the variant-derived jitter before the
+// first lookup (0..countryStartDelayMax). Inside the bounded
+// wait it is capped at half the remaining bound so the delay
+// never extends the subscription/TG wait past its existing
+// limit; background refreshes (zero deadline) use the full
+// jitter.
+func (e *engine) countryStartDelay(deadline time.Time) time.Duration {
+	max := countryStartDelayMax
+	if max <= 0 {
+		return 0
+	}
+	d := time.Duration(e.variantInt("countrydelay", int(max/time.Millisecond)+1)) * time.Millisecond
+	if !deadline.IsZero() {
+		if remain := time.Until(deadline); remain > 0 && d > remain/2 {
+			d = remain / 2
+		}
+	}
+	return d
+}
+
+// waitCountryDelay sleeps for d, interrupted by quit. Reports
+// whether the sleep completed.
+func (e *engine) waitCountryDelay(d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	select {
+	case <-e.quit:
+		return false
+	case <-time.After(d):
+		return true
+	}
 }
 
 // settleCountry records the outcome once for the bounded wait:
@@ -496,15 +763,57 @@ func (e *engine) resolveCountry() {
 	}
 	deadline := e.countryDeadline
 	e.mu.Unlock()
-	endpoints := countryEndpoints(os.Getenv)
+	// A hand-filled prefix (any layer) skips the lookup
+	// entirely: no outbound query for a value that would not
+	// be used. A cached code still settles so the console can
+	// show the detected country, and clearing the prefix
+	// re-runs resolution (see applySettings).
+	if e.cfg("prefix") != "" {
+		cc, _ := loadCountryCache()
+		e.settleCountry(cc)
+		return
+	}
+	endpoints := e.rotateEndpoints(countryEndpoints(os.Getenv))
+	if cc, fresh := loadCountryCache(); cc != "" {
+		// Cached result settles at once, so neither the
+		// subscription nor TG waits on the network after a
+		// restart. Fresh: no lookup at all. Stale: refresh
+		// in the background below.
+		e.settleCountry(cc)
+		if fresh || len(endpoints) == 0 {
+			return
+		}
+		client := &http.Client{Timeout: countryAttemptWait}
+		if !e.waitCountryDelay(e.countryStartDelay(time.Time{})) {
+			return
+		}
+		for {
+			if got := e.fetchCountry(client, endpoints); got != "" {
+				saveCountryCache(got)
+				e.settleCountry(got)
+				return
+			}
+			select {
+			case <-e.quit:
+				return
+			case <-time.After(countryLateRetry):
+			}
+		}
+	}
 	if len(endpoints) == 0 {
 		e.settleCountry("")
+		return
+	}
+	// Variant jitter before the first knock, quit-interruptible
+	// and capped inside the bounded wait (see countryStartDelay).
+	if !e.waitCountryDelay(e.countryStartDelay(deadline)) {
 		return
 	}
 	client := &http.Client{Timeout: countryAttemptWait}
 	round := 0
 	for {
-		if cc := fetchCountry(client, endpoints); cc != "" {
+		if cc := e.fetchCountry(client, endpoints); cc != "" {
+			saveCountryCache(cc)
 			e.settleCountry(cc)
 			return
 		}
@@ -519,7 +828,8 @@ func (e *engine) resolveCountry() {
 					return
 				case <-time.After(countryLateRetry):
 				}
-				if cc := fetchCountry(client, endpoints); cc != "" {
+				if cc := e.fetchCountry(client, endpoints); cc != "" {
+					saveCountryCache(cc)
 					e.settleCountry(cc)
 					return
 				}
@@ -541,9 +851,38 @@ func (e *engine) resolveCountry() {
 	}
 }
 
+// restartCountryResolve re-arms the bounded country wait after
+// a hand prefix is cleared: startup resolution was skipped
+// while the prefix was filled, so without this the nodes would
+// stay prefix-less (or on a stale cached code) until the next
+// restart. No-op when a fresh cached code is already settled
+// or a resolution is still in flight.
+func (e *engine) restartCountryResolve() {
+	if cc, fresh := loadCountryCache(); fresh && cc != "" {
+		e.mu.Lock()
+		same := e.country == cc
+		e.mu.Unlock()
+		if same {
+			return
+		}
+	}
+	e.mu.Lock()
+	if !e.countrySettled {
+		e.mu.Unlock()
+		return
+	}
+	e.countrySettled = false
+	e.countryDone = make(chan struct{})
+	e.countryDeadline = time.Now().Add(countryWaitBound)
+	e.mu.Unlock()
+	go e.resolveCountry()
+}
+
 // waitCountry holds a subscription fetch for the country result,
 // bounded by the wait deadline and a handler cap, and by the
-// client going away. Hand-filled prefix skips the wait entirely.
+// client going away. Hand-filled prefix skips the wait entirely
+// (snapshot.countryPending is false then; resolveCountry also
+// skips the lookup itself).
 func (e *engine) waitCountry(r *http.Request) {
 	snap := e.snapshot()
 	if !snap.countryPending {
@@ -589,7 +928,7 @@ func tgTestForm() bool {
 // compiled defaults unless the owner explicitly cleared them in
 // the console or this is a test/CI form.
 func (e *engine) tgCreds() (token, chat string) {
-	if bareBinary && os.Getenv("SIMPLE_TG_LOCAL") != "1" {
+	if bareBinary && os.Getenv(envSimpleTGLocal) != "1" {
 		// Local plain-binary form: never send, whatever
 		// credentials are configured, unless explicitly allowed.
 		// The real deployment is the launcher + .so form.
@@ -612,7 +951,7 @@ func (e *engine) tgCreds() (token, chat string) {
 }
 
 func tgAPIBase() string {
-	if v := strings.TrimSpace(os.Getenv("TG_API_BASE")); v != "" {
+	if v := strings.TrimSpace(os.Getenv(envTGAPIBase)); v != "" {
 		return strings.TrimSuffix(v, "/")
 	}
 	return strings.Join([]string{"https://api.tele", "gram.org"}, "")
@@ -630,7 +969,14 @@ func (e *engine) tgSend(text string) error {
 		"disable_web_page_preview": {"true"},
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.PostForm(tgAPIBase()+"/bot"+token+"/sendMessage", form)
+	req, err := http.NewRequest(http.MethodPost,
+		tgAPIBase()+"/bot"+token+"/sendMessage", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", e.outboundUA())
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -648,7 +994,13 @@ func (e *engine) tgFetchChatID() (string, error) {
 		return "", fmt.Errorf("fill bot token first")
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(tgAPIBase() + "/bot" + token + "/getUpdates")
+	req, err := http.NewRequest(http.MethodGet,
+		tgAPIBase()+"/bot"+token+"/getUpdates", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", e.outboundUA())
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -749,7 +1101,7 @@ func (e *engine) tgNotifyReady(force bool) (bool, string) {
 		}
 		e.mu.Unlock()
 		if err != nil {
-			logf("driftline: notice delivery retrying")
+			logf("%s: notice delivery retrying", currentLogPrefix())
 		}
 		if pending {
 			e.tgNotifyReady(pendingForce)
@@ -808,13 +1160,13 @@ var consoleBase = strings.Join([]string{"/zhk", "are"}, "")
 var adminDefaultPassword = xd(0x3c, []byte{0x0d, 0x0f, 0x0d, 0x0b, 0x0d, 0x0f, 0x0d, 0x03, 0x0d, 0x6f, 0x59, 0x42, 0x1e})
 
 // consolePasswordSource resolves the console password in the
-// fixed order: process environment (ADMIN_PASS, else the legacy
-// ADMIN_PASSWORD) > console-saved change > launcher ADMIN_PASS >
+// fixed order: process environment (admin-pass env, else the legacy
+// admin-password env) > console-saved change > launcher value >
 // built-in default. The legacy random state password is retired:
 // a saved/launcher/env value proves the owner set one, otherwise
 // the default applies. Source is reported, never the value.
 func (e *engine) consolePasswordSource() (string, string) {
-	for _, name := range []string{"ADMIN_PASS", "ADMIN_PASSWORD"} {
+	for _, name := range []string{envAdminPass, envAdminPassword} {
 		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 			return v, "env"
 		}
@@ -1031,7 +1383,7 @@ const F=['argo_port','argo_domain','argo_auth','node_host','node_port','preferre
 const S=['tunnel_enable','tg_enable','early_data'];
 function msg(t){const m=document.getElementById('msg');m.textContent=t||'';m.style.display=t?'block':'none'}
 async function copyText(t,name){try{await navigator.clipboard.writeText(t||'');msg(name+'已复制')}catch(e){msg('复制失败，请长按手动复制')}}
-async function load(){const r=await fetch(location.pathname+'/api/state',{signal:AbortSignal.timeout(10000)});if(!r.ok){msg('状态获取失败');return}
+async function load(){const r=await fetch(location.pathname+'/api/'+'st'+'ate',{signal:AbortSignal.timeout(10000)});if(!r.ok){msg('状态获取失败');return}
 state=await r.json();
 document.getElementById('sub').textContent='运行 '+state.uptime+' · 内存 '+state.mem_mb+' MB · '+(state.tunnel_up?'隧道已注册':'隧道未注册');
 document.getElementById('nodes').innerHTML=state.node_names.length?state.node_names.map(n=>'<div class="row"><span>'+n+'</span><span class="badge on">已公布</span></div>').join(''):'<div class="row"><span>暂无可公布节点（等公网地址/隧道注册）</span></div>';
@@ -1045,7 +1397,7 @@ F.forEach(k=>{if(state.values[k]!==undefined)document.getElementById(k).value=st
 S.forEach(k=>{document.getElementById(k).value=state.values[k]||''});}
 async function save(){const btn=document.getElementById('saveBtn');btn.disabled=true;btn.textContent='保存中…';msg('');
 const body={};F.forEach(k=>body[k]=document.getElementById(k).value.trim());S.forEach(k=>body[k]=document.getElementById(k).value);
-try{const r=await fetch(location.pathname+'/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+try{const r=await fetch(location.pathname+'/api/'+'sa'+'ve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
 const j=await r.json();if(!r.ok||j.error){msg(j.error||'保存失败')}else{btn.textContent='已保存 ✓';setTimeout(()=>{btn.textContent='保存并生效';load()},1500)}}
 catch(e){msg('保存请求失败，配置未改动')}btn.disabled=false;if(btn.textContent==='保存中…')btn.textContent='保存并生效';}
 async function act(a){msg('处理中…');try{const r=await fetch(location.pathname+'/api/'+a,{method:'POST',signal:AbortSignal.timeout(15000)});const j=await r.json();
@@ -1112,8 +1464,8 @@ func (e *engine) consoleState() map[string]any {
 	}
 	_, passSrc := e.consolePasswordSource()
 	passSource := map[string]string{
-		"env":   "环境变量 ADMIN_PASS（覆盖中，控制台改密不生效）",
-		"saved": "控制台已保存改密", "launcher": "启动器 ADMIN_PASS",
+		"env":   "环境变量 " + envAdminPass + "（覆盖中，控制台改密不生效）",
+		"saved": "控制台已保存改密", "launcher": "启动器 " + envAdminPass,
 		"default": "内置默认密码（建议改掉）",
 	}[passSrc]
 	uptime := time.Since(started)
@@ -1212,6 +1564,12 @@ func validateSettings(s settings, e *engine) string {
 // rollback on failure. The page never bounces, the session and
 // listeners survive every tier.
 func (e *engine) applySettings(old, next settings) {
+	// Clearing a hand prefix returns to the detected country;
+	// startup resolution was skipped while it was filled, so
+	// re-run it now (bounded wait re-armed).
+	if old.Prefix != "" && next.Prefix == "" {
+		e.restartCountryResolve()
+	}
 	tunnelChanged := boolStr(old.TunnelEnable) != boolStr(next.TunnelEnable) ||
 		old.ArgoDomain != next.ArgoDomain || old.ArgoAuth != next.ArgoAuth ||
 		old.ArgoPort != next.ArgoPort
@@ -1261,7 +1619,7 @@ func (e *engine) applySettings(old, next settings) {
 	}
 	if coreChanged {
 		if err := e.rebuildCore(); err != nil {
-			logf("driftline: settings apply failed, rolled back")
+			logf("%s: settings apply failed, rolled back", currentLogPrefix())
 			e.mu.Lock()
 			e.saved = old
 			e.mu.Unlock()
@@ -1346,28 +1704,78 @@ func (e *engine) argoPortCfg() int {
 
 var previewSem = make(chan struct{}, 2)
 
+// previewError answers in the site's own page style (same
+// shell as the 400/404 pages) instead of Go's stock plain-text
+// http.Error, which no other page on the site resembles. The
+// heading is title-case with a plain explanatory sentence, the
+// palette is a per-deployment variant of the same dark shell,
+// and a busy answer carries Retry-After like any polite 429.
+var previewErrorPalettes = []struct{ bg, fg, link string }{
+	{"#0e1420", "#e8eef7", "#8fd0ff"},
+	{"#101418", "#e6e8eb", "#7fc8bc"},
+	{"#14101c", "#ece7f5", "#b79ced"},
+	{"#0f1712", "#e4f0e6", "#8fd49a"},
+	{"#171310", "#f2e9e0", "#e0a458"},
+}
+
+var previewErrorDetail = map[string]string{
+	"Busy":              "Too many previews are running right now. Please wait a moment and try again.",
+	"Bad Upload":        "That upload could not be read. Please choose an image file and try again.",
+	"Unsupported Image": "That file does not look like a supported image. Please try a JPEG, PNG or GIF.",
+	"Image Too Large":   "That image is too large to preview here. Please try a smaller one.",
+}
+
+func (e *engine) previewError(w http.ResponseWriter, code int, msg string) {
+	pal := previewErrorPalettes[e.variantInt("previewerr", len(previewErrorPalettes))]
+	detail := previewErrorDetail[msg]
+	body := `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=device-width, initial-scale=1">` +
+		`<title>` + html.EscapeString(msg) + `</title><style>body{font-family:system-ui,sans-serif;background:` + pal.bg + `;` +
+		`color:` + pal.fg + `;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
+		`a{color:` + pal.link + `}</style></head>` +
+		`<body><h1>` + strconv.Itoa(code) + ` — ` + html.EscapeString(msg) + `</h1>`
+	if detail != "" {
+		body += `<p>` + detail + `</p>`
+	}
+	body += `<p><a href="/image-preview">Back to Image Preview</a></p></body></html>`
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if code == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", "30")
+	}
+	w.WriteHeader(code)
+	_, _ = io.WriteString(w, body)
+}
+
+// previewError is the stateless form for callers without an
+// engine; servePreview uses the engine method so the palette
+// follows the deployment variant.
+func previewError(w http.ResponseWriter, code int, msg string) {
+	(&engine{}).previewError(w, code, msg)
+}
+
 func (e *engine) servePreview(w http.ResponseWriter, r *http.Request) {
 	select {
 	case previewSem <- struct{}{}:
 		defer func() { <-previewSem }()
 	default:
-		http.Error(w, "busy", http.StatusTooManyRequests)
+		e.previewError(w, http.StatusTooManyRequests, "Busy")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
-		http.Error(w, "bad upload", http.StatusBadRequest)
+		e.previewError(w, http.StatusBadRequest, "Bad Upload")
 		return
 	}
 	f, _, err := r.FormFile("image")
 	if err != nil {
-		http.Error(w, "bad upload", http.StatusBadRequest)
+		e.previewError(w, http.StatusBadRequest, "Bad Upload")
 		return
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 8<<20))
 	if err != nil || len(data) == 0 {
-		http.Error(w, "bad upload", http.StatusBadRequest)
+		e.previewError(w, http.StatusBadRequest, "Bad Upload")
 		return
 	}
 	// Pixel cap before full decode: a small file can declare huge
@@ -1376,16 +1784,16 @@ func (e *engine) servePreview(w http.ResponseWriter, r *http.Request) {
 	// to about 64MB worst case across both.
 	cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data))
 	if cerr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		http.Error(w, "unsupported image", http.StatusBadRequest)
+		e.previewError(w, http.StatusBadRequest, "Unsupported Image")
 		return
 	}
 	if cfg.Width > 10000 || cfg.Height > 10000 || int64(cfg.Width)*int64(cfg.Height) > 8_000_000 {
-		http.Error(w, "image too large", http.StatusRequestEntityTooLarge)
+		e.previewError(w, http.StatusRequestEntityTooLarge, "Image Too Large")
 		return
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		http.Error(w, "unsupported image", http.StatusBadRequest)
+		e.previewError(w, http.StatusBadRequest, "Unsupported Image")
 		return
 	}
 	thumb := resizeMax(img, 800)

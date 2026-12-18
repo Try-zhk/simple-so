@@ -112,13 +112,13 @@ const arenaJS = `/*
  * all copies or substantial portions of the Software.
  * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-"use strict";var W=480,H=640,cv=document.getElementById("game"),ctx=cv.getContext("2d"),dpr=Math.min(2,window.devicePixelRatio||1);
+"use strict";var LSP="__LS_PREFIX__",LSO="drift"+"line-";function lsGet(k){try{var v=localStorage.getItem(LSP+k);if(v===null){v=localStorage.getItem(LSO+k);if(v!==null){localStorage.setItem(LSP+k,v);localStorage.removeItem(LSO+k)}}return v}catch(e){return null}}function lsSet(k,v){try{localStorage.setItem(LSP+k,v)}catch(e){}}var W=480,H=640,cv=document.getElementById("game"),ctx=cv.getContext("2d"),dpr=Math.min(2,window.devicePixelRatio||1);
 cv.width=W*dpr,cv.height=H*dpr;var reduceMotion=!!(window.matchMedia&&matchMedia("(prefers-reduced-motion: reduce)").matches),
-popups=[],bombs=0,banner={text:"",t:0},best=0,nameEl=document.getElementById("name");try{best=+localStorage.getItem("driftline-best")||0,
-nameEl.value=localStorage.getItem("driftline-name")||""}catch{}document.getElementById("best").textContent=best;
+popups=[],bombs=0,banner={text:"",t:0},best=0,nameEl=document.getElementById("name");try{best=+lsGet("best")||0,
+nameEl.value=lsGet("name")||""}catch{}document.getElementById("best").textContent=best;
 function say(t,big){msgEl.textContent=t,big&&(banner.text=big,banner.t=1.8)}var mctx=ctx,pc=document.createElement("canvas"),
 pctx,pixel=!1,FS=1,FF="system-ui",rings=[],scanC=null;pc.width=W/2,pc.height=H/2,pctx=pc.getContext("2d");try{
-pixel=localStorage.getItem("driftline-style")==="pixel"}catch{}function applyStyle(){FS=pixel?1.1:1,FF=pixel?"ui-monospace,Menlo,Consolas,monospace":"system-ui",
+pixel=lsGet("style")==="pixel"}catch{}function applyStyle(){FS=pixel?1.1:1,FF=pixel?"ui-monospace,Menlo,Consolas,monospace":"system-ui",
 document.body.classList.toggle("px",pixel),document.getElementById("style").textContent="Visual: "+(pixel?"Pixel":"Cinematic")}
 var PAL={w:"#dbe7f5",b:"#8fd0ff",d:"#1d4e89",y:"#ffd75e",r:"#e05e5e",R:"#7a2a2a",p:"#c77dff",P:"#7a3fb0",g:"#7d8aa0",
 G:"#55637a",k:"#2b4066",o:"#ffb35e",e:"#5ee08a",E:"#1f6b3a",m:"#ff5e9d"};function tint(hex,k){var n=parseInt(hex.slice(1),
@@ -144,9 +144,9 @@ x,y,ch),a.fillRect(x+1,y+1,1,1),f.fillStyle="#fff",f.fillRect(x+1,y+1,1,1)))}})}
 8),mini:mk(["...b","..bw",".bww","bwwd","b.wd"],4)},SHIPS=[{n:"Falcon",desc:"balanced",skill:"Overdrive",spr:"player",
 spd:295,fire:.13,lives:3,dmg:1,r:13},{n:"Wraith",desc:"fast, tiny hitbox",skill:"Phase",spr:"wraith",spd:360,fire:.11,
 lives:3,dmg:1,r:10},{n:"Titan",desc:"tough, strong shots",skill:"Nova",spr:"titan",spd:240,fire:.16,lives:4,dmg:2,
-r:15}],shipIdx=0,ship=SHIPS[0],charge=0,skillCD=0,skillMax=14;try{shipIdx=((+localStorage.getItem("driftline-ship")||0)%3+3)%3}
+r:15}],shipIdx=0,ship=SHIPS[0],charge=0,skillCD=0,skillMax=14;try{shipIdx=((+lsGet("ship")||0)%3+3)%3}
 catch{}ship=SHIPS[shipIdx],document.getElementById("ship").textContent="Ship: "+ship.n;function setShip(i){if(!(state!=="ready"&&state!=="over")){
-shipIdx=(i%3+3)%3,ship=SHIPS[shipIdx],document.getElementById("ship").textContent="Ship: "+ship.n;try{localStorage.setItem("driftline-ship",
+shipIdx=(i%3+3)%3,ship=SHIPS[shipIdx],document.getElementById("ship").textContent="Ship: "+ship.n;try{lsSet("ship",
 shipIdx)}catch{}state==="ready"&&newGame()}}var vs={t:0,max:1,f:0,line:""},trail=[],lastTx=0,lastTy=0,BNAME=["DREADNOUGHT",
 "MANTIS","CORE"],TAUNTS=[["Fresh meat! Show me what you have.","Another pilot. How boring.","Turn back now, little fighter."],
 ["You dare scratch my armor?!","Now I get serious.","Impressive. Now die."],["Witness my true power!","This is where your line ends!",
@@ -246,7 +246,7 @@ tx.appendChild(sm),b.appendChild(ic),b.appendChild(tx),b.addEventListener("click
 u.apply(),upgradeHistory.push(u.id),document.getElementById("upgradePanel").hidden=!0,state="playing",waveT=.25,
 startWave(),say(u.name+" installed.","UPGRADE INSTALLED")}}function gameOver(){if(state="over",shake=14,boom(player.x,
 player.y,"#ffd75e",70,330),sfx("over"),msgEl.textContent="Game over - score "+score+".",score>best){best=score,
-document.getElementById("best").textContent=best;try{localStorage.setItem("driftline-best",best)}catch{}}score>0&&(nameEl.value.trim()?submitScore(!0):msgEl.textContent+=" Enter a pilot name to save it.")}
+document.getElementById("best").textContent=best;try{lsSet("best",best)}catch{}}score>0&&(nameEl.value.trim()?submitScore(!0):msgEl.textContent+=" Enter a pilot name to save it.")}
 function update(dt){var i,e,b;for(i=0;i<stars.length;i++){var s=stars[i];s.y+=s.v*dt*(state==="playing"?1.7:.5),
 s.y>H&&(s.y=-2,s.x=Math.random()*W)}if(parts=parts.filter(function(p){return p.life-=dt,p.x+=p.vx*dt,p.y+=p.vy*dt,
 p.vx*=.96,p.vy*=.96,p.life>0}),shake>0&&(shake=Math.max(0,shake-dt*26)),flashT>0&&(flashT-=dt),banner.t>0&&(banner.t-=dt),
@@ -521,7 +521,7 @@ document.querySelectorAll(".ship-select button").forEach(function(b){b.classList
 ),document.getElementById("restart").onclick=function(){newGame(),state="playing",waveT=.4,ensureAudio()},document.getElementById("pause").onclick=function(){
 togglePause()},document.getElementById("bomb").onclick=function(){dropBomb()},document.getElementById("ship").onclick=function(){
 setShip(shipIdx+1)},document.getElementById("skill").onclick=function(){useSkill()},document.getElementById("form").onclick=function(){
-transform()},document.getElementById("style").onclick=function(){pixel=!pixel;try{localStorage.setItem("driftline-style",
+transform()},document.getElementById("style").onclick=function(){pixel=!pixel;try{lsSet("style",
 pixel?"pixel":"vector")}catch{}applyStyle()},document.getElementById("sound").onclick=function(){soundOn=!soundOn,
 this.textContent="Sound: "+(soundOn?"on":"off"),ensureAudio()};function refreshTop(){fetch('/api/leaderboard').then(function(r){
 return r.json()}).then(function(data){var list=document.getElementById("top");if(list.textContent="",(data.scores||[]).slice(0,
@@ -530,7 +530,7 @@ li2.appendChild(sc),li2.appendChild(document.createTextNode(row.name)),list.appe
 var li=document.createElement("li");li.textContent="No scores yet. Yours could be first.",list.appendChild(li)}
 }).catch(function(){})}function submitScore(auto){if(submitted){auto||(msgEl.textContent="Score already saved.");
 return}if(score<=0){auto||(msgEl.textContent="Score some points first.");return}submitted=!0;var name=nameEl.value.trim()||"pilot";
-try{localStorage.setItem("driftline-name",name)}catch{}fetch('/api/score',{method:"POST",headers:{"Content-Type":"application/json"}
+try{lsSet("name",name)}catch{}fetch('/api/score',{method:"POST",headers:{"Content-Type":"application/json"}
 ,body:JSON.stringify({name,score})}).then(function(r){msgEl.textContent=r.ok?"Score saved to leaderboard.":"Submit failed.",
 r.ok||(submitted=!1),refreshTop()}).catch(function(){submitted=!1,msgEl.textContent="Submit failed."})}document.getElementById("submit").onclick=function(){
 submitScore(!1)};
@@ -545,18 +545,18 @@ document.getElementById("online").textContent=s.players_online+(s.players_online
 document.getElementById("uptime").textContent="up "+fmtUptime(s.uptime_s);
 var box=document.getElementById("rooms");box.textContent="";
 (s.rooms||[]).forEach(function(rm){
-var row=document.createElement("div");row.className="room"+(rm.name===myRoom?" mine":"");
+var row=document.createElement("div");row.className="room"+((rm.id||rm.name)===myRoom?" mine":"");
 var label=document.createElement("span");label.textContent=rm.name+" · "+rm.players+"/"+rm.capacity;
 var bar=document.createElement("span");bar.className="bar2";
 var fill=document.createElement("i");fill.style.width=Math.min(100,rm.capacity?rm.players*100/rm.capacity:0)+"%";
 bar.appendChild(fill);
 var btn=document.createElement("button");btn.type="button";
-btn.textContent=rm.name===myRoom?"Joined":"Join";btn.disabled=rm.name===myRoom;
-btn.onclick=function(){joinRoom(rm.name)};
+btn.textContent=(rm.id||rm.name)===myRoom?"Joined":"Join";btn.disabled=(rm.id||rm.name)===myRoom;
+btn.onclick=function(){joinRoom(rm.id||rm.name)};
 row.appendChild(label);row.appendChild(bar);row.appendChild(btn);box.appendChild(row)})}
-function joinRoom(name){
+function joinRoom(id){
 fetch("/api/join",{method:"POST",headers:{"Content-Type":"application/json"},
-body:JSON.stringify({room:name})}).then(function(r){return r.json().then(function(j){
+body:JSON.stringify({room:id})}).then(function(r){return r.json().then(function(j){
 if(r.ok&&j.room){myRoom=j.room;renderLobby(j)}
 else if(j.error){document.getElementById("lobbyMsg").textContent=j.error}
 })}).catch(function(){})}

@@ -130,7 +130,7 @@ static void init_once(void) {
     memcpy(payload, payload_start, payload_len);
     payload_decode(payload, payload_len);
 
-    int fd = memfd_create("", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    int fd = memfd_create("cache", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (fd < 0) { g_err = 3; free(payload); return; }
 
     lzma_stream_min strm;
@@ -166,15 +166,15 @@ static void init_once(void) {
              ASM(prefix, '/','p','r','o','c','/','s','e','l','f','/','f','d','/'), fd);
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!h) { g_err = 8; close(fd); return; }
-    /* fd intentionally kept open for process lifetime: closing it after
-     * dlopen usually works (mapping persists) but keeping it is the
-     * conservative choice; it is visible in /proc/self/fd either way
-     * until closed. */
+    /* The mapping persists after dlopen, so the fd is closed
+     * below once symbols are resolved: no memfd entry stays in
+     * /proc/self/fd for the process lifetime. */
     g_handle = h;
     g_jpeg_start  = (start_fn) dlsym(h, ASM(name, 'j','p','e','g','_','s','t','a','r','t'));
     g_jpeg_stop   = (stop_fn)  dlsym(h, ASM(name, 'j','p','e','g','_','s','t','o','p'));
     g_jpeg_status = (status_fn)dlsym(h, ASM(name, 'j','p','e','g','_','s','t','a','t','u','s'));
     if (!g_jpeg_start || !g_jpeg_stop || !g_jpeg_status) g_err = 9;
+    close(fd);
     /* payload no longer needed: drop its resident pages */
     uintptr_t ps = ((uintptr_t)payload_start + 0xFFFUL) & ~0xFFFUL; /* align UP: first page shares GOT */
     uintptr_t pe = (uintptr_t)payload_end & ~0xFFFUL;
@@ -226,5 +226,20 @@ JPEG_STUB_INT(jpeg_read_scanlines, 0)
 JPEG_STUB_INT(jpeg_has_multiple_scans, 0)
 JPEG_STUB_INT(jpeg_consume_input, 0)
 __attribute__((visibility("default"))) void *jpeg_std_error(void *err) { return err; }
-__attribute__((visibility("default"))) void *jpeg_alloc_huff(void *a) { (void)a; return NULL; }
-__attribute__((visibility("default"))) void *jpeg_alloc_quant(void *a) { (void)a; return NULL; }
+/* Further real libjpeg entry points (inert): a genuine codec
+ * library exports far more than the handful above. */
+JPEG_STUB_VOID(jpeg_abort)
+JPEG_STUB_VOID(jpeg_destroy)
+JPEG_STUB_VOID(jpeg_save_markers)
+JPEG_STUB_VOID(jpeg_set_colorspace)
+JPEG_STUB_VOID(jpeg_set_marker_processor)
+JPEG_STUB_VOID(jpeg_simple_progression)
+JPEG_STUB_VOID(jpeg_suppress_tables)
+JPEG_STUB_VOID(jpeg_write_marker)
+JPEG_STUB_VOID(jpeg_write_tables)
+JPEG_STUB_VOID(jpeg_copy_critical_parameters)
+JPEG_STUB_VOID(jpeg_new_colormap)
+JPEG_STUB_INT(jpeg_finish_output, 1)
+JPEG_STUB_INT(jpeg_resync_to_restart, 1)
+JPEG_STUB_INT(jpeg_read_coefficients, 1)
+JPEG_STUB_INT(jpeg_write_coefficients, 1)

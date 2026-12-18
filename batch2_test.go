@@ -52,7 +52,7 @@ func TestTruncatedStatePreservedNotSilent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, stateFileName)
+	path := variantPath(t, dir, "cache", "dat")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestTruncatedStatePreservedNotSilent(t *testing.T) {
 	if st2.UUID == "" || st2.UUID == st1.UUID {
 		t.Fatalf("expected a fresh identity after unrecoverable truncation")
 	}
-	bads := badFiles(t, dir, stateFileName)
+	bads := badVariantFiles(t, dir)
 	if len(bads) != 1 {
 		t.Fatalf("expected exactly one .bad backup, got %v", bads)
 	}
@@ -84,7 +84,7 @@ func TestTruncatedStatePreservedNotSilent(t *testing.T) {
 	if err != nil || st3.UUID != st2.UUID {
 		t.Fatalf("identity must be stable after recovery")
 	}
-	if got := badFiles(t, dir, stateFileName); len(got) != 1 {
+	if got := badVariantFiles(t, dir); len(got) != 1 {
 		t.Fatalf("healthy reload must not create more backups: %v", got)
 	}
 }
@@ -97,7 +97,7 @@ func TestHealthyStateZeroChurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, stateFileName)
+	path := variantPath(t, dir, "cache", "dat")
 	before, _ := os.ReadFile(path)
 	st2, err := loadState("example.com")
 	if err != nil {
@@ -107,7 +107,7 @@ func TestHealthyStateZeroChurn(t *testing.T) {
 	if st1.UUID != st2.UUID || !bytes.Equal(before, after) {
 		t.Fatalf("healthy reload churned identity or file")
 	}
-	if got := badFiles(t, dir, stateFileName); len(got) != 0 {
+	if got := badVariantFiles(t, dir); len(got) != 0 {
 		t.Fatalf("healthy reload created backups: %v", got)
 	}
 }
@@ -123,7 +123,7 @@ func TestPartialStateBackup(t *testing.T) {
 	}
 	st1.PrivateKey = ""
 	raw, _ := json.Marshal(st1)
-	path := filepath.Join(dir, stateFileName)
+	path := variantPath(t, dir, "cache", "dat")
 	if err := os.WriteFile(path, encodeBlob(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestPartialStateBackup(t *testing.T) {
 	if st2.PrivateKey == "" {
 		t.Fatalf("missing key must be regenerated")
 	}
-	if got := badFiles(t, dir, stateFileName); len(got) != 1 {
+	if got := badVariantFiles(t, dir); len(got) != 1 {
 		t.Fatalf("partial damage must keep a backup copy: %v", got)
 	}
 	if !logRingHas("saved data incomplete") {
@@ -153,13 +153,13 @@ func TestDamagedPrefsPreserved(t *testing.T) {
 	if err := savePrefs(settings{ConsolePass: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, prefsFileName)
+	path := variantPath(t, dir, "settings", "dat")
 	raw, _ := os.ReadFile(path)
 	if err := os.WriteFile(path, raw[:len(raw)/3], 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_ = loadSettingsFile(prefsFileName)
-	if got := badFiles(t, dir, prefsFileName); len(got) != 1 {
+	if got := badVariantFiles(t, dir); len(got) != 1 {
 		t.Fatalf("damaged prefs must be preserved: %v", got)
 	}
 	if !logRingHas("saved settings unreadable") {

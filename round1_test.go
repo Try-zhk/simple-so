@@ -40,7 +40,7 @@ func TestLegacyFileMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := mustRead(t, filepath.Join(dir, stateFileName))
+	raw := mustRead(t, variantPath(t, dir, "cache", "dat"))
 	dir2 := t.TempDir()
 	t.Setenv("STATE_DIR", dir2)
 	if err := os.WriteFile(filepath.Join(dir2, legacyStateFileName), raw, 0o600); err != nil {
@@ -53,7 +53,7 @@ func TestLegacyFileMigration(t *testing.T) {
 	if st2.UUID != st1.UUID || st2.PrivateKey != st1.PrivateKey || st2.SubToken != st1.SubToken {
 		t.Fatal("identity must survive the file rename")
 	}
-	if _, err := os.Stat(filepath.Join(dir2, stateFileName)); err != nil {
+	if p := variantPath(t, dir2, "cache", "dat"); p == "" {
 		t.Fatalf("current state file missing after migration: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir2, legacyStateFileName)); !os.IsNotExist(err) {
@@ -91,7 +91,7 @@ func TestLegacyFileMigration(t *testing.T) {
 	if top := e.gameState().topScores(5); len(top) != 1 || top[0].Name != "ace" {
 		t.Fatalf("legacy scores not read: %+v", top)
 	}
-	plain := mustRead(t, filepath.Join(dir2, gameScoresFile))
+	plain := mustRead(t, variantPath(t, dir2, "scores", "json"))
 	if !strings.Contains(string(plain), "ace") {
 		t.Fatal("migrated scores must be plain JSON")
 	}
@@ -109,14 +109,14 @@ func TestReadyLogGate(t *testing.T) {
 	e.tunnelUp = false
 	e.tunnelHost = ""
 	e.publishNodes() // direct ready, remote not: silence
-	if n := countLog("driftline: ready"); n != 0 {
+	if n := countLog(": ready"); n != 0 {
 		t.Fatalf("ready announced before remote registration (%d lines)", n)
 	}
 	e.tunnelUp = true
 	e.tunnelHost = testHost
 	e.publishNodes()
 	e.publishNodes()
-	if n := countLog("driftline: ready"); n != 1 {
+	if n := countLog(": ready"); n != 1 {
 		t.Fatalf("ready lines = %d, want exactly 1", n)
 	}
 	if _, err := os.Stat(filepath.Join(dir, legacyNodesFileName)); !os.IsNotExist(err) {
@@ -128,10 +128,10 @@ func TestReadyLogGate(t *testing.T) {
 // consecutive duplicates.
 func TestLogDedupAlternating(t *testing.T) {
 	resetLog(t)
-	logf("driftline: remote connection unavailable, retrying")
-	logf("driftline: service degraded")
-	logf("driftline: remote connection unavailable, retrying")
-	logf("driftline: service degraded")
+	logf("site: remote connection unavailable, retrying")
+	logf("site: service degraded")
+	logf("site: remote connection unavailable, retrying")
+	logf("site: service degraded")
 	if got := len(logTail(10)); got != 2 {
 		t.Fatalf("log lines = %d, want 2 after dedup: %v", got, logTail(10))
 	}
@@ -176,7 +176,7 @@ func TestMissingHostStyled400(t *testing.T) {
 	_ = server.Close()
 	resp := <-respCh
 	if !strings.Contains(string(resp), "400 Bad Request") ||
-		!strings.Contains(string(resp), "Back to Driftline") ||
+		!strings.Contains(string(resp), "Date: ") ||
 		!strings.Contains(string(resp), "Connection: close") {
 		t.Fatalf("missing-host response not site styled: %q", resp)
 	}

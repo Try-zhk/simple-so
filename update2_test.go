@@ -27,12 +27,14 @@ func TestParseCountry(t *testing.T) {
 
 func shrinkCountrySeams(t *testing.T) {
 	t.Helper()
-	oldB, oldCap, oldAtt, oldLate, oldBack := countryWaitBound, countrySubWaitCap,
-		countryAttemptWait, countryLateRetry, countryBackoffs
+	oldB, oldCap, oldAtt, oldLate, oldBack, oldDelay := countryWaitBound, countrySubWaitCap,
+		countryAttemptWait, countryLateRetry, countryBackoffs, countryStartDelayMax
 	countryBackoffs = []time.Duration{50 * time.Millisecond}
+	countryStartDelayMax = 0
 	t.Cleanup(func() {
 		countryWaitBound, countrySubWaitCap = oldB, oldCap
 		countryAttemptWait, countryLateRetry, countryBackoffs = oldAtt, oldLate, oldBack
+		countryStartDelayMax = oldDelay
 	})
 }
 
@@ -129,6 +131,7 @@ func TestCountryFailureBoundedThenLateSuccess(t *testing.T) {
 
 // Subscription fetch holds (bounded) for the country result.
 func TestSubscriptionWaitsForCountry(t *testing.T) {
+	t.Setenv("STATE_DIR", t.TempDir())
 	shrinkCountrySeams(t)
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond)
@@ -150,6 +153,7 @@ func TestSubscriptionWaitsForCountry(t *testing.T) {
 
 // A hanging source cannot hang the subscription: handler cap wins.
 func TestSubscriptionCountryWaitCapped(t *testing.T) {
+	t.Setenv("STATE_DIR", t.TempDir())
 	shrinkCountrySeams(t)
 	countrySubWaitCap = 300 * time.Millisecond
 	countryAttemptWait = 200 * time.Millisecond

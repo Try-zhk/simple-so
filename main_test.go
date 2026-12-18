@@ -145,7 +145,7 @@ func TestStatusDesensitized(t *testing.T) {
 			t.Fatalf("Status leaked %q: %s", bad, raw)
 		}
 	}
-	for _, want := range []string{`"count":5`, `"remote_up":true`, `"owner_file":"driftline-owner.dat"`} {
+	for _, want := range []string{`"count":5`, `"remote_up":true`, `"owner_file":"notes-`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("Status missing %s: %s", want, raw)
 		}
@@ -160,7 +160,7 @@ func TestPublishNodesOwnerFileOnly(t *testing.T) {
 	logRing = nil
 	logMu.Unlock()
 	e.publishNodes()
-	path := filepath.Join(dir, nodesFileName)
+	path := variantPath(t, dir, "notes", "dat")
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("nodes file: %v", err)
@@ -494,7 +494,7 @@ func TestStateEncodedMigration(t *testing.T) {
 	if err != nil || st.UUID != testUUID {
 		t.Fatalf("migration load: %v %+v", err, st)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, stateFileName))
+	raw, err := os.ReadFile(variantPath(t, dir, "cache", "dat"))
 	if err != nil {
 		t.Fatalf("encoded state missing: %v", err)
 	}
@@ -580,7 +580,7 @@ func TestFetchEgressIP(t *testing.T) {
 		_, _ = w.Write([]byte("203.0.113.55\n"))
 	}))
 	defer srv.Close()
-	if got := fetchEgressIP(srv.Client(), []string{srv.URL}); got != "203.0.113.55" {
+	if got := testEngine().fetchEgressIP(srv.Client(), []string{srv.URL}); got != "203.0.113.55" {
 		t.Fatalf("fetchEgressIP = %q", got)
 	}
 	// Private / junk answers are rejected.
@@ -588,7 +588,7 @@ func TestFetchEgressIP(t *testing.T) {
 		_, _ = w.Write([]byte("192.168.1.1"))
 	}))
 	defer bad.Close()
-	if got := fetchEgressIP(bad.Client(), []string{bad.URL}); got != "" {
+	if got := testEngine().fetchEgressIP(bad.Client(), []string{bad.URL}); got != "" {
 		t.Fatalf("fetchEgressIP(private) = %q, want empty", got)
 	}
 	if eps := egressEndpoints(envOf(map[string]string{"IP_LOOKUP_ENDPOINTS": "off"})); eps != nil {

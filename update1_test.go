@@ -50,7 +50,7 @@ func TestPublishGateAndSub503(t *testing.T) {
 		}
 	}
 	e.publishNodes()
-	plain, err := decodeBlob(mustRead(t, filepath.Join(dir, nodesFileName)))
+	plain, err := decodeBlob(mustRead(t, variantPath(t, dir, "notes", "dat")))
 	if err != nil || strings.Contains(string(plain), "127.0.0.1") ||
 		!strings.Contains(string(plain), "pending") {
 		t.Fatalf("pending owner file wrong: %v", err)
@@ -325,10 +325,11 @@ func TestEgressRetryAndManualWins(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("IP_LOOKUP_ENDPOINTS", srv.URL)
-	oldBackoffs, oldRecheck := egressBackoffs, egressRecheck
+	oldBackoffs, oldRecheck, oldDelay := egressBackoffs, egressRecheck, egressDelayUnit
 	egressBackoffs = []time.Duration{10 * time.Millisecond}
 	egressRecheck = 0
-	defer func() { egressBackoffs, egressRecheck = oldBackoffs, oldRecheck }()
+	egressDelayUnit = 0
+	defer func() { egressBackoffs, egressRecheck, egressDelayUnit = oldBackoffs, oldRecheck, oldDelay }()
 
 	e := tgEngine()
 	e.nodeHost, e.tunnelUp, e.tunnelHost = "", false, ""

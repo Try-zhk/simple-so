@@ -232,13 +232,13 @@ func TestGameLeaderboard(t *testing.T) {
 		t.Fatalf("7th score -> %d, want 429", rec.Code)
 	}
 	// Persisted: a fresh engine on the same dir reads it back.
-	// The board is public data: plain JSON, normal permissions,
-	// separate from the encoded secret files.
-	fi, err := os.Stat(filepath.Join(dir, gameScoresFile))
-	if err != nil || fi.Mode().Perm() != 0o644 {
+	// Plain JSON, but owner-only (0600) like the other state
+	// files, separate from the encoded secret files.
+	fi, err := os.Stat(variantPath(t, dir, "scores", "json"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("scores file: %v perm %v", err, fi.Mode().Perm())
 	}
-	if raw := mustRead(t, filepath.Join(dir, gameScoresFile)); !strings.Contains(string(raw), "ace") {
+	if raw := mustRead(t, variantPath(t, dir, "scores", "json")); !strings.Contains(string(raw), "ace") {
 		t.Fatal("scores file must be plain JSON")
 	}
 	e2 := testEngine()
@@ -291,8 +291,8 @@ func TestGamePublicSurfaceClean(t *testing.T) {
 		t.Fatal("asset cache header missing")
 	}
 	home := gameReq(h, "GET", "/", "", nil, "198.51.100.1:1000").Body.String()
-	if !strings.Contains(home, "/assets/arena.js?v="+arenaJSHash) ||
-		!strings.Contains(home, "/assets/arena.css?v="+arenaCSSHash) {
+	if !strings.Contains(home, "/assets/arena.js?v="+e.assetTag(arenaJS)) ||
+		!strings.Contains(home, "/assets/arena.css?v="+e.assetTag(arenaCSS)) {
 		t.Fatal("shell asset hashes mismatch")
 	}
 	if len(arenaCSS)+len(arenaJS) > 80*1024 {
@@ -328,4 +328,98 @@ func TestGamePublicSurfaceClean(t *testing.T) {
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), "Top pilots") {
 		t.Fatalf("sub collision -> %d", rec.Code)
 	}
+}
+
+// Regression: scores-<suffix>.json is a state file like the
+// others and must land owner-only (0600), not world-readable
+// (0644). A pre-existing 0644 file (written by an older build)
+// is tightened when the board is loaded and when it is next
+// written; migration and corrupt-file isolation keep 0600 too.
+func TestScoresFilePerm0600(t *testing.T) {
+	assertPerm := func(t *testing.T, path string) {
+		t.Helper()
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s perm %o, want 600", filepath.Base(path), fi.Mode().Perm())
+		}
+	}
+	write644 := func(t *testing.T, path string, raw []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil { // defeat umask
+			t.Fatal(err)
+		}
+	}
+
+	// Fresh write via score submission.
+	dir := t.TempDir()
+	t.Setenv("STATE_DIR", dir)
+	e := testEngine()
+	rec := gameReq(e.handler(), "POST", "/api/score",
+		`{"name":"ace","score":42}`, nil, "198.51.100.7:1")
+	if rec.Code != 201 {
+		t.Fatalf("score post -> %d %s", rec.Code, rec.Body)
+	}
+	assertPerm(t, variantPath(t, dir, "scores", "json"))
+
+	// Pre-existing 0644 suffixed file: loading the board (the
+	// startup path, no write) tightens it in place.
+	dir2 := t.TempDir()
+	t.Setenv("STATE_DIR", dir2)
+	existing := filepath.Join(dir2, "scores-abcdef.json")
+	write644(t, existing, []byte(`[{"name":"ace","score":42,"at":1}]`))
+	e2 := testEngine()
+	if top := e2.gameState().topScores(5); len(top) != 1 || top[0].Name != "ace" {
+		t.Fatalf("existing board not loaded: %+v", top)
+	}
+	assertPerm(t, existing)
+
+	// Same file loosened again, then written by a submission:
+	// the write path also lands 0600 on the same name.
+	if err := os.Chmod(existing, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e3 := testEngine()
+	rec = gameReq(e3.handler(), "POST", "/api/score",
+		`{"name":"bea","score":7}`, nil, "198.51.100.8:1")
+	if rec.Code != 201 {
+		t.Fatalf("score post -> %d %s", rec.Code, rec.Body)
+	}
+	assertPerm(t, existing)
+	if files := scoresFiles(t, dir2); len(files) != 1 || files[0] != existing {
+		t.Fatalf("scores files = %v, want only %s", files, existing)
+	}
+
+	// Migration from the previous plain name (0644) produces a
+	// 0600 suffixed file.
+	dir3 := t.TempDir()
+	t.Setenv("STATE_DIR", dir3)
+	write644(t, filepath.Join(dir3, gameScoresFile),
+		[]byte(`[{"name":"ace","score":42,"at":1}]`))
+	e4 := testEngine()
+	if top := e4.gameState().topScores(5); len(top) != 1 {
+		t.Fatalf("migrated board = %+v", top)
+	}
+	assertPerm(t, variantPath(t, dir3, "scores", "json"))
+
+	// Corrupt 0644 suffixed file kept aside as .bad-* is
+	// tightened too, like other preserved state files.
+	dir4 := t.TempDir()
+	t.Setenv("STATE_DIR", dir4)
+	bad := filepath.Join(dir4, "scores-abcdef.json")
+	write644(t, bad, []byte("garbage"))
+	e5 := testEngine()
+	if top := e5.gameState().topScores(5); len(top) != 0 {
+		t.Fatalf("corrupt board = %+v, want empty", top)
+	}
+	matches, _ := filepath.Glob(bad + ".bad-*")
+	if len(matches) != 1 {
+		t.Fatalf("corrupt file not isolated: %v", matches)
+	}
+	assertPerm(t, matches[0])
 }

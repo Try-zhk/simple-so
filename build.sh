@@ -75,7 +75,7 @@ STRIP=${STRIP:-strip}
 # STRIP may be multi-word (cross builds: STRIP="python3 tools/strip_any.py")
 "$GARBLE" -tiny -seed=random build -buildmode=c-shared -trimpath \
   -tags "with_utls with_quic" \
-  -ldflags "-s -w -buildid= -X main.buildVersion=$BUILD_VERSION -extldflags '-s -Wl,-soname,libjpeg.so'" \
+  -ldflags "-s -w -buildid= -X main.buildVersion=$BUILD_VERSION -extldflags '-s -Wl,-soname,libjpeg.so.8 -Wl,--version-script=$PWD/loader/inner.ver'" \
   -o "$BUILD/inner.so" .
 $STRIP --strip-all -R .comment "$BUILD/inner.so"
 
@@ -103,7 +103,7 @@ case "$CC" in
   *zig*) export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-"$PWD/$BUILD/zig-cache-$$"} ;;
 esac
 $CC -Os -fPIC -fvisibility=hidden -Wall -Wextra -shared \
-  -Wl,-soname,libjpeg.so \
+  -Wl,-soname,libjpeg.so.8 -Wl,--version-script=loader/outer.ver \
   -I"$BUILD" -o "$OUT" loader/loader.c -ldl -lpthread
 $STRIP --strip-all -R .comment "$OUT"
 # A shared library needs no execute bit; ship it 0644 like any

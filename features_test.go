@@ -45,24 +45,25 @@ func TestConsoleAuthAndSave(t *testing.T) {
 	}
 	// Unknown paths, legacy secret path, direct login page,
 	// console subpaths and the console base itself are one
-	// byte-identical 404, heading-click login form included:
-	// nothing marks the console base as special.
+	// byte-identical 404; every copy carries the same hidden
+	// login form, so the door cannot be told from a dead end.
 	want := get("/nope-unknown", nil)
 	for _, path := range []string{"/c-testsecret", "/c-testsecret/login",
 		consoleBase + "/login", consoleBase + "/", consoleBase + "/api/state"} {
 		rec := get(path, nil)
 		if rec.Code != 404 || rec.Body.String() != want.Body.String() {
-			t.Fatalf("%s must be identical 404: %d", path, rec.Code)
+			t.Fatalf("%s must be identical plain 404: %d", path, rec.Code)
 		}
 	}
-	if !strings.Contains(want.Body.String(), "404 — page not found") ||
-		!strings.Contains(want.Body.String(), "<form") ||
-		strings.Contains(want.Body.String(), consoleBase) {
-		t.Fatal("the one 404 must carry the form and name no door")
+	if !strings.Contains(want.Body.String(), "404") ||
+		strings.Contains(want.Body.String(), "<form") ||
+		!strings.Contains(want.Body.String(), "createElement") ||
+		!strings.Contains(want.Body.String(), "/login") {
+		t.Fatal("404 page must carry the JS-built hidden login form")
 	}
 	door := get(consoleBase, nil)
 	if door.Code != 404 || door.Body.String() != want.Body.String() {
-		t.Fatal("console base must serve the identical 404")
+		t.Fatal("console base 404 must be byte-identical to a plain 404")
 	}
 	// Legacy random password and wrong password: same 404.
 	for _, pw := range []string{"pw123456", "wrong-password"} {
