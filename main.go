@@ -85,7 +85,7 @@ import (
 // default here must match version.txt and the launcher's copy.
 // The launcher only replaces the local library with a strictly
 // newer manifest version, so this number must rise every release.
-var buildVersion = "2026121806"
+var buildVersion = "2026121807"
 
 // ---------- state ----------
 

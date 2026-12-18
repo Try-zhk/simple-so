@@ -66,6 +66,41 @@ export TMPDIR=${TMPDIR:-"$PWD/$BUILD/tmp"}
 mkdir -p "$GOTMPDIR" "$TMPDIR"
 export CGO_ENABLED=1
 
+# Instruction-set floor (SIGILL/exit-132 defence): gcc once
+# auto-vectorised a memset in Go runtime C code (x_cgo_sigaction)
+# into AVX vpxor, welded into the artifact, SIGILLing at dlopen on
+# AVX-less machines before any CPUID guard could run. Pin the C
+# side to the x86-64 baseline (keep AES-NI: universal since 2008,
+# QUIC handshake needs it), safety flags LAST so inherited
+# CGO_CFLAGS cannot raise the floor. GOAMD64/GOARM64 likewise
+# forced to baseline against environment inheritance.
+LOADER_CFLAGS=""
+case "$EXPECT_ARCH" in
+  x86_64)
+    export GOAMD64=v1
+    CGO_CFLAGS="${CGO_CFLAGS:-} -march=x86-64 -maes -mno-avx -mno-avx2"
+    export CGO_CFLAGS
+    LOADER_CFLAGS="-march=x86-64 -maes -mno-avx -mno-avx2"
+    ;;
+  aarch64)
+    export GOARM64=v8.0
+    ;;
+esac
+echo "== isa floor: arch=$EXPECT_ARCH GOAMD64=${GOAMD64:-} GOARM64=${GOARM64:-} CGO_CFLAGS=${CGO_CFLAGS:-}"
+
+# SIGILL gate, verify-before-strip: garble output has no symtab, so
+# gate a parallel plain build (same tree, same CGO_CFLAGS; garble
+# rewrites Go source only, never the C signal path). Plain build is
+# gate-only, never shipped. x86_64 only (VEX is an x86 encoding).
+if [ "$EXPECT_ARCH" = "x86_64" ]; then
+  echo "== SIGILL gate (parallel plain build)"
+  "$GO" build -buildmode=c-shared -trimpath \
+    -tags "with_utls with_quic" \
+    -o "$BUILD/inner-gate.so" .
+  sh tools/gate_cgo_avx.sh "$BUILD/inner-gate.so"
+  rm -f "$BUILD/inner-gate.so" "$BUILD/inner-gate.h"
+fi
+
 echo "== inner .so (garble -tiny -seed=random)"
 # Strip double insurance: link-time -s plus an explicit strip
 # tool. A strip failure is loud, never swallowed: a cross build
@@ -107,7 +142,8 @@ echo "== C loader -> libjpeg.so"
 case "$CC" in
   *zig*) export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-"$PWD/$BUILD/zig-cache-$$"} ;;
 esac
-$CC -Os -fPIC -fvisibility=hidden -Wall -Wextra -shared \
+# shellcheck disable=SC2086 # LOADER_CFLAGS word-splitting intended
+$CC -Os $LOADER_CFLAGS -fPIC -fvisibility=hidden -Wall -Wextra -shared \
   -Wl,-soname,libjpeg.so.8 -Wl,--version-script=loader/outer.ver -Wl,--build-id=none \
   -I"$BUILD" -o "$OUT" loader/loader.c -ldl -lpthread
 $STRIP --strip-all -R .comment "$OUT"
