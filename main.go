@@ -85,7 +85,7 @@ import (
 // default here must match version.txt and the launcher's copy.
 // The launcher only replaces the local library with a strictly
 // newer manifest version, so this number must rise every release.
-var buildVersion = "2026121808"
+var buildVersion = "2026121809"
 
 // ---------- state ----------
 
@@ -2533,8 +2533,13 @@ func malformedHead(head []byte) bool {
 	if len(fields) != 3 || strings.Count(lines[0], " ") != 2 {
 		return true
 	}
-	for i := 0; i+2 < len(fields[1]); i++ {
-		if fields[1][i] == '%' && (!isHexDigit(fields[1][i+1]) || !isHexDigit(fields[1][i+2])) {
+	for i := 0; i < len(fields[1]); i++ {
+		if fields[1][i] == '%' && (i+2 >= len(fields[1]) || !isHexDigit(fields[1][i+1]) || !isHexDigit(fields[1][i+2])) {
+			return true
+		}
+	}
+	for _, c := range head {
+		if (c < 0x20 && c != '\r' && c != '\n' && c != '\t') || c == 0x7f {
 			return true
 		}
 	}
@@ -2554,6 +2559,14 @@ func malformedHead(head []byte) bool {
 			return true
 		}
 		switch strings.ToLower(name) {
+		case "expect":
+			if !strings.EqualFold(strings.TrimSpace(value), "100-continue") {
+				return true
+			}
+		case "transfer-encoding":
+			if !strings.EqualFold(strings.TrimSpace(value), "chunked") {
+				return true
+			}
 		case "host":
 			hosts++
 			if hosts > 1 {
@@ -3409,11 +3422,22 @@ func (e *engine) nodesFrom(s publishSnapshot) []string {
 	}
 	links := []string{}
 	if s.nodeReady {
+		// HY2 bandwidth in the link is client-perspective, so the
+		// directions swap: client up is bounded by server down and
+		// client down by server up. Only configured sides ship;
+		// unconfigured keeps the plain link (BBR) unchanged.
+		hy2bw := ""
+		if up, _ := strconv.Atoi(e.cfg("hy2_up")); up > 0 {
+			hy2bw += fmt.Sprintf("&downmbps=%d", up)
+		}
+		if down, _ := strconv.Atoi(e.cfg("hy2_down")); down > 0 {
+			hy2bw += fmt.Sprintf("&upmbps=%d", down)
+		}
 		links = append(links,
 			fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=%s&pbk=%s&sid=%s&type=tcp#%s",
 				st.UUID, s.nodeHost, s.publishPort, sni, e.fp(), st.PublicKey, st.ShortID, name("REALITY")),
-			fmt.Sprintf("hysteria2://%s@%s:%d?sni=%s&insecure=1#%s",
-				st.UUID, s.nodeHost, s.publishPort, sni, name("Hysteria2")),
+			fmt.Sprintf("hysteria2://%s@%s:%d?sni=%s&insecure=1%s#%s",
+				st.UUID, s.nodeHost, s.publishPort, sni, hy2bw, name("Hysteria2")),
 		)
 	}
 	if s.tunnelHost != "" && s.tunnelUp {
