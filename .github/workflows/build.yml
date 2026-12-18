@@ -110,6 +110,21 @@ jobs:
           done
           echo "release assets now:"
           gh release view latest --json assets --jq '.assets[].name'
+          # Keep the tag (and thus the auto-generated Source code
+          # archives) and the release text pointing at this build,
+          # not at whatever commit first created the release.
+          gh release edit latest --title "codec latest" \
+            --notes "image codec builds (x86_64 + aarch64). Assets: app.py, libjpeg-x86_64.so, libjpeg-aarch64.so, manifest.json."
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/latest" \
+               >/dev/null 2>&1; then
+            gh api -X PATCH \
+              "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/latest" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          echo "tag latest -> $GITHUB_SHA"
 
       # Shelf sync needs a token scoped to the shelf repo. Missing
       # secret must not turn the build red (manual sync is the
