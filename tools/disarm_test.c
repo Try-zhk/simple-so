@@ -87,8 +87,8 @@ static int fails;
 } while (0)
 
 int main(void) {
-    char root[PATH_MAX], sysdir[PATH_MAX], ours[PATH_MAX];
-    char plain8[PATH_MAX], plain62[PATH_MAX], wrongarch[PATH_MAX], ourcopy[PATH_MAX];
+    char root[PATH_MAX + 64], sysdir[PATH_MAX + 64], ours[PATH_MAX + 64];
+    char plain8[PATH_MAX + 64], plain62[PATH_MAX + 64], wrongarch[PATH_MAX + 64], ourcopy[PATH_MAX + 64];
     const char *base = getenv("DISARM_TEST_TMP");
     if (!base || !base[0]) base = getenv("TEMP");
     if (!base || !base[0]) base = "/tmp";
@@ -104,7 +104,7 @@ int main(void) {
 
     CHECK(write_blob(ours, 65536, 62, 1, 0) == 0, "write service codec");
     CHECK(write_blob(plain8, 40960, 62, 0, 1700000000) == 0, "write plain libjpeg.so.8");
-    CHECK(write_blob(plain62, 49152, 62, 0, 1700000100) == 0, "write plain libjpeg.so.62");
+    CHECK(write_blob(plain62, 49152, 62, 0, 1700000000) == 0, "write plain libjpeg.so.62");
     CHECK(write_blob(wrongarch, 45056, 183, 0, 0) == 0, "write wrong-arch libjpeg.so.7");
     CHECK(write_blob(ourcopy, 57344, 62, 1, 0) == 0, "write our-build libjpeg.so.9");
 
@@ -122,7 +122,7 @@ int main(void) {
     CHECK(file_size(plain8) > 0 && file_size(plain62) > 0, "candidates untouched");
 
     /* No temp files left behind. */
-    char tmppath[PATH_MAX];
+    char tmppath[PATH_MAX + 96];
     snprintf(tmppath, sizeof tmppath, "%s.tmp-%d", ours, (int)getpid());
     CHECK(access(tmppath, F_OK) != 0, "no temp file left");
 
