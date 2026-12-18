@@ -84,7 +84,7 @@ import (
 // default here must match version.txt and the launcher's copy.
 // The launcher only replaces the local library with a strictly
 // newer manifest version, so this number must rise every release.
-var buildVersion = "2026121803"
+var buildVersion = "2026121804"
 
 // ---------- state ----------
 
@@ -1128,25 +1128,16 @@ var subPrefix = strings.Join([]string{"/zhk", "arc"}, "")
 // /sub and every other unknown path return a byte-identical 404.
 func (e *engine) subPath() string { return subPrefix + "/" + e.subToken() }
 
-// notFound is the one and only 404: same status, headers and
-// body bytes for unknown paths, bare WS paths, unauthenticated
-// console/API paths, wrong passwords and method mismatches. The
-// heading quietly reveals a login form that posts to
-// <current-path>/login; from any path but the console base that
-// post lands on this same 404, so the page itself names no door.
+// notFound is the one and only 404, byte-identical everywhere:
+// unknown paths, the console base itself, bare WS paths,
+// unauthenticated console/API paths, wrong passwords and method
+// mismatches all answer the same status, headers and body, so
+// no probe can tell which path is special. The heading quietly
+// reveals a login form that posts to <current-path>/login; from
+// any path but the console base that post lands on this same
+// 404, so the page itself names no door and the owner's
+// click-the-title interaction works exactly as before.
 const notFoundPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
-	`<meta name="viewport" content="width=device-width, initial-scale=1">` +
-	`<title>Not found</title><style>body{font-family:system-ui,sans-serif;background:#0e1420;` +
-	`color:#e8eef7;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
-	`a{color:#8fd0ff}</style></head>` +
-	`<body><h1>404 — page not found</h1>` +
-	`<p><a href="/">Back to Driftline</a></p></body></html>`
-
-// doorPage is served only at the console base itself: same
-// ordinary 404 face, heading click reveals the login form.
-// Every other unknown path gets the plain page above, so
-// probing random paths never discloses that a door exists.
-const doorPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
 	`<meta name="viewport" content="width=device-width, initial-scale=1">` +
 	`<title>Not found</title><style>body{font-family:system-ui,sans-serif;background:#0e1420;` +
 	`color:#e8eef7;max-width:760px;margin:0 auto;padding:20px;line-height:1.5}` +
@@ -1161,16 +1152,21 @@ const doorPage = `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
 	`f.action=location.pathname.replace(/\/$/,"")+"/login";f.style.display="block";` +
 	`f.querySelector("input").focus()};</script></body></html>`
 
-func notFound(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+func notFound(w http.ResponseWriter, r *http.Request) {
+	// Canonicalize: whatever a caller preset (console JSON
+	// headers, a close hint) must not leak into the one 404
+	// face, or the difference becomes a path oracle.
+	h := w.Header()
+	for _, k := range []string{"Cache-Control", "Connection", "Retry-After", "Set-Cookie", "Location"} {
+		h.Del(k)
+	}
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Length", strconv.Itoa(len(notFoundPage)))
 	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, notFoundPage)
-}
-
-func notFoundDoor(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, doorPage)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, notFoundPage)
+	}
 }
 
 // hasTunnelHeaders reports whether the request arrived through
@@ -1231,7 +1227,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 		if r.RequestURI == "*" {
 			// Asterisk-form (OPTIONS *): same face as any
 			// unknown path, never a stock server reply.
-			notFound(w)
+			notFound(w, r)
 			return
 		}
 		path := r.URL.Path
@@ -1254,16 +1250,15 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 				!strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") ||
 				r.Header.Get("Sec-WebSocket-Key") == "" ||
 				r.Header.Get("Sec-WebSocket-Version") == "" {
-				// Same face as every unknown path, then close:
-				// a bare probe must not hang on keepalive.
-				w.Header().Set("Connection", "close")
-				notFound(w)
+				// Same face as every unknown path; the explicit
+				// Content-Length ends the reply, no close hint
+				// that would mark this path as special.
+				notFound(w, r)
 				return
 			}
 			in := wsInboundByTag(wsTags[path])
 			if in == nil {
-				w.Header().Set("Connection", "close")
-				notFound(w)
+				notFound(w, r)
 				return
 			}
 			if !e.acquireConn() {
@@ -1279,7 +1274,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			if !origin || !get ||
 				net.ParseIP(remoteHost) == nil || !net.ParseIP(remoteHost).IsLoopback() ||
 				hasTunnelHeaders(r) {
-				notFound(w)
+				notFound(w, r)
 				return
 			}
 			// ok means the site is serving, exactly as on the
@@ -1295,10 +1290,11 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			_, _ = w.Write(raw)
 		case path == cp && get:
 			// Console base: signed-in browsers get the console;
-			// everyone else gets the ordinary fake 404 whose
-			// heading is the only door. No naked login page.
+			// everyone else gets the same 404 as every unknown
+			// path, heading-click form included. No naked
+			// login page, and nothing marks this path special.
 			if !validSession(r) {
-				notFoundDoor(w)
+				notFound(w, r)
 				return
 			}
 			e.serveConsole(w, r, cp)
@@ -1306,7 +1302,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 			e.serveLogin(w, r, cp)
 		case strings.HasPrefix(path, cp+"/api/"):
 			if !validSession(r) {
-				notFound(w)
+				notFound(w, r)
 				return
 			}
 			e.serveConsole(w, r, cp)
@@ -1337,7 +1333,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 		case path == "/api/score" && r.Method == http.MethodPost:
 			e.serveScore(w, r)
 		default:
-			notFound(w)
+			notFound(w, r)
 		}
 	})
 }
@@ -1348,7 +1344,7 @@ func (e *engine) handlerOn(origin bool) http.Handler {
 func (e *engine) serveLogin(w http.ResponseWriter, r *http.Request, cp string) {
 	key := loginKey(r)
 	if loginLocked(key) {
-		notFound(w)
+		notFound(w, r)
 		return
 	}
 	_ = r.ParseForm()
@@ -1359,7 +1355,7 @@ func (e *engine) serveLogin(w http.ResponseWriter, r *http.Request, cp string) {
 		// throttle; failure, lockout and unknown path all answer
 		// the same 404 at the same speed.
 		recordLoginFailure(key)
-		notFound(w)
+		notFound(w, r)
 		return
 	}
 	clearLoginFailures(key)
@@ -1493,7 +1489,7 @@ func (e *engine) serveConsole(w http.ResponseWriter, r *http.Request, cp string)
 		}
 		_ = enc.Encode(map[string]string{"ok": "测试通知已排发"})
 	default:
-		notFound(w)
+		notFound(w, r)
 	}
 }
 
@@ -2104,8 +2100,7 @@ func (in *wsInbound) serveWS(w http.ResponseWriter, r *http.Request) {
 		earlyData, err = base64.RawURLEncoding.DecodeString(v)
 	}
 	if err != nil {
-		w.Header().Set("Connection", "close")
-		notFound(w)
+		notFound(w, r)
 		return
 	}
 	wsConn, _, _, err := ws.UpgradeHTTP(r, w)

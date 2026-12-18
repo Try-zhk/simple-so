@@ -378,6 +378,21 @@ func assetHash(s string) string {
 	return hex.EncodeToString(sum[:])[:8]
 }
 
+// writePage sends one buffered page with an explicit
+// Content-Length; HEAD gets the identical headers and no body,
+// so a HEAD probe never sees a chunked or length-less reply
+// that a GET would not produce.
+func writePage(w http.ResponseWriter, r *http.Request, contentType, cache string, body []byte) {
+	w.Header().Set("Content-Type", contentType)
+	if cache != "" {
+		w.Header().Set("Cache-Control", cache)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
 func serveAsset(w http.ResponseWriter, r *http.Request, contentType, body string) {
 	etag := `"` + assetHash(body) + `"`
 	w.Header().Set("Content-Type", contentType)
@@ -393,7 +408,9 @@ func serveAsset(w http.ResponseWriter, r *http.Request, contentType, body string
 		}
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	_, _ = io.WriteString(w, body)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, body)
+	}
 }
 
 func gameHead(title string) string {
@@ -471,9 +488,7 @@ func (e *engine) serveHome(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(&roomRows, `<div class="room"><span>%s · %d/%d</span><span class="bar2"><i style="width:%d%%"></i></span></div>`,
 			rm.Name, rm.Players, rm.Capacity, pct)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `%s
+	body := fmt.Sprintf(`%s
 <p>Endless arena sci-fi shooter. Survive escalating drone waves, install combat upgrades, and destroy a capital ship every fifth wave.</p>
 <p class="muted small">Move with arrows, WASD, mouse or touch drag. Guns fire on their own; B or Space drops a bomb, Q uses your ship skill, F transforms into a trio, P pauses. Scores go to the local leaderboard.</p>
 <p class="muted small"><span id="online">%d pilots online</span> · <span id="uptime">up %ds</span></p></header>
@@ -535,16 +550,16 @@ func (e *engine) serveHome(w http.ResponseWriter, r *http.Request) {
 		online, e.uptimeSec(), roomRows.String(),
 		boardHTML(top, "No scores yet. Yours could be first."),
 		previewCard, arenaJSHash)
+	writePage(w, r, "text/html; charset=utf-8", "no-store", []byte(body))
 }
 
 func (e *engine) serveLeaderboardPage(w http.ResponseWriter, r *http.Request) {
 	top := e.gameState().topScores(20)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `%s<p class="muted small">Local leaderboard: scores submitted from this site, kept on this server.</p></header>
+	body := fmt.Sprintf(`%s<p class="muted small">Local leaderboard: scores submitted from this site, kept on this server.</p></header>
 <main><section class="card"><h2>Top pilots</h2>%s</section></main></body></html>`,
 		gameHead("Driftline leaderboard"),
 		boardHTML(top, "No scores yet. Yours could be first."))
+	writePage(w, r, "text/html; charset=utf-8", "no-store", []byte(body))
 }
 
 func (e *engine) serveSpectate(w http.ResponseWriter, r *http.Request) {
@@ -554,9 +569,7 @@ func (e *engine) serveSpectate(w http.ResponseWriter, r *http.Request) {
 	for _, rm := range rooms {
 		fmt.Fprintf(&rows, `<div class="room"><span>%s · %d/%d</span></div>`, rm.Name, rm.Players, rm.Capacity)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `%s<p class="muted small">Who is around right now, refreshed every few seconds.</p></header>
+	body := fmt.Sprintf(`%s<p class="muted small">Who is around right now, refreshed every few seconds.</p></header>
 <main><div class="side">
 <section class="card"><div class="lobby-head"><h2>Lobby</h2><span id="online" class="muted small">%d pilots online</span></div>
 <div id="rooms">%s</div><p class="muted small" id="uptime">up %ds</p></section>
@@ -584,20 +597,18 @@ poll();setInterval(poll,5e3);
 </script></body></html>`,
 		gameHead("Driftline spectate"), online, rows.String(), e.uptimeSec(),
 		boardHTML(top, "No scores yet."))
+	writePage(w, r, "text/html; charset=utf-8", "no-store", []byte(body))
 }
 
 func (e *engine) servePreviewPage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `%s<p class="muted small">A small tool that lives alongside the game.</p></header>
+	body := fmt.Sprintf(`%s<p class="muted small">A small tool that lives alongside the game.</p></header>
 <main><div class="side">%s</div></main></body></html>`,
 		gameHead("Image Preview - Driftline"), previewCard)
+	writePage(w, r, "text/html; charset=utf-8", "no-store", []byte(body))
 }
 
 func (e *engine) serveAbout(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `%s</header><main><section class="card"><h2>About Driftline</h2>
+	body := fmt.Sprintf(`%s</header><main><section class="card"><h2>About Driftline</h2>
 <p>Driftline is a small realtime browser game: an endless arena vertical shooter.
 Choose Falcon, Wraith or Titan, each with its own skill, and fly through waves of
 enemy drones, interceptors and gunships, grab power-ups, and take on the capital
@@ -616,6 +627,7 @@ nothing.</p>
 <p>Game design and mechanics adapted from pimenta by izag8216, used under the
 MIT License; sprites are drawn in code.</p>
 </section></main></body></html>`, gameHead("About Driftline"))
+	writePage(w, r, "text/html; charset=utf-8", "no-store", []byte(body))
 }
 
 // ---------- favicon / robots (real entities, not 404s) ----------
@@ -663,31 +675,33 @@ func buildFaviconICO() []byte {
 }
 
 func serveFavicon(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "image/x-icon")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(faviconICO)
+	writePage(w, r, "image/x-icon", "public, max-age=86400", faviconICO)
 }
 
 func serveRobots(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = io.WriteString(w, "User-agent: *\nAllow: /\n")
+	writePage(w, r, "text/plain; charset=utf-8", "public, max-age=86400",
+		[]byte("User-agent: *\nAllow: /\n"))
 }
 
 // ---------- game APIs ----------
 
-func writeJSON(w http.ResponseWriter, code int, v any) {
+func writeJSON(w http.ResponseWriter, r *http.Request, code int, v any) {
+	raw, _ := json.Marshal(v)
+	raw = append(raw, '\n')
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(raw)
+	}
 }
 
 func (e *engine) serveGameStatus(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(gameCookieName); err == nil {
 		e.gameState().touch(c.Value, time.Now())
 	}
-	writeJSON(w, http.StatusOK, e.statusPayload())
+	writeJSON(w, r, http.StatusOK, e.statusPayload())
 }
 
 func (e *engine) serveGameRooms(w http.ResponseWriter, r *http.Request) {
@@ -695,11 +709,11 @@ func (e *engine) serveGameRooms(w http.ResponseWriter, r *http.Request) {
 		e.gameState().touch(c.Value, time.Now())
 	}
 	rooms, _ := e.gameState().snapshot(time.Now())
-	writeJSON(w, http.StatusOK, map[string]any{"rooms": rooms})
+	writeJSON(w, r, http.StatusOK, map[string]any{"rooms": rooms})
 }
 
 func (e *engine) serveGameLeaderboard(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"scores": e.gameState().topScores(20)})
+	writeJSON(w, r, http.StatusOK, map[string]any{"scores": e.gameState().topScores(20)})
 }
 
 func (e *engine) serveJoin(w http.ResponseWriter, r *http.Request) {
@@ -708,7 +722,7 @@ func (e *engine) serveJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
 	if err := dec.Decode(&body); err != nil || body.Room == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	room := -1
@@ -718,42 +732,42 @@ func (e *engine) serveJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if room < 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no such room"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "no such room"})
 		return
 	}
 	id := ensureGameCookie(w, r)
 	_, full := e.gameState().admit(id, clientAddrKey(r), room, time.Now())
 	if full {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "room full"})
+		writeJSON(w, r, http.StatusConflict, map[string]string{"error": "room full"})
 		return
 	}
 	payload := e.statusPayload()
 	payload["ok"] = true
 	payload["room"] = gameRooms[room].Name
-	writeJSON(w, http.StatusOK, payload)
+	writeJSON(w, r, http.StatusOK, payload)
 }
 
 func (e *engine) serveScore(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	nameRaw, hasName := fields["name"]
 	scoreRaw, hasScore := fields["score"]
 	if !hasName || !hasScore || string(nameRaw) == "null" || string(scoreRaw) == "null" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	var name string
 	var score float64
 	if json.Unmarshal(nameRaw, &name) != nil || json.Unmarshal(scoreRaw, &score) != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	g := e.gameState()
@@ -764,7 +778,7 @@ func (e *engine) serveScore(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	if !hitLocked(g.scoreHits, clientAddrKey(r), now, gameScoreMax) {
 		g.mu.Unlock()
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "slow down"})
+		writeJSON(w, r, http.StatusTooManyRequests, map[string]string{"error": "slow down"})
 		return
 	}
 	g.loadScoresLocked()
@@ -793,7 +807,7 @@ func (e *engine) serveScore(w http.ResponseWriter, r *http.Request) {
 	}
 	persisted := g.persistScoresLocked()
 	g.mu.Unlock()
-	writeJSON(w, http.StatusCreated, map[string]any{
+	writeJSON(w, r, http.StatusCreated, map[string]any{
 		"saved": true, "persisted": persisted,
 		"name": entry.Name, "score": entry.Score, "rank": rank,
 	})

@@ -43,27 +43,26 @@ func TestConsoleAuthAndSave(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	// Unknown paths, legacy secret path, direct login page and
-	// console subpaths are one byte-identical plain 404 with no
-	// login form; only the console base itself serves the door
-	// variant (same face, heading click reveals the form).
+	// Unknown paths, legacy secret path, direct login page,
+	// console subpaths and the console base itself are one
+	// byte-identical 404, heading-click login form included:
+	// nothing marks the console base as special.
 	want := get("/nope-unknown", nil)
 	for _, path := range []string{"/c-testsecret", "/c-testsecret/login",
 		consoleBase + "/login", consoleBase + "/", consoleBase + "/api/state"} {
 		rec := get(path, nil)
 		if rec.Code != 404 || rec.Body.String() != want.Body.String() {
-			t.Fatalf("%s must be identical plain 404: %d", path, rec.Code)
+			t.Fatalf("%s must be identical 404: %d", path, rec.Code)
 		}
 	}
 	if !strings.Contains(want.Body.String(), "404 — page not found") ||
-		strings.Contains(want.Body.String(), "<form") ||
-		strings.Contains(want.Body.String(), "password") {
-		t.Fatal("plain 404 must carry no login form")
+		!strings.Contains(want.Body.String(), "<form") ||
+		strings.Contains(want.Body.String(), consoleBase) {
+		t.Fatal("the one 404 must carry the form and name no door")
 	}
 	door := get(consoleBase, nil)
-	if door.Code != 404 || !strings.Contains(door.Body.String(), "404 — page not found") ||
-		!strings.Contains(door.Body.String(), "<form") {
-		t.Fatal("console base must serve the door 404")
+	if door.Code != 404 || door.Body.String() != want.Body.String() {
+		t.Fatal("console base must serve the identical 404")
 	}
 	// Legacy random password and wrong password: same 404.
 	for _, pw := range []string{"pw123456", "wrong-password"} {
