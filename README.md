@@ -29,7 +29,11 @@ usable local codec" and re-fetches the real build from the shelf
 (manifest retried a few times with jitter). Hosts without any
 system libjpeg keep the original file. `app.py` recognizes the
 service build by its `jpeg_status` export, so a placeholder can
-never be loaded as the service codec.
+never be loaded as the service codec. With resource updates
+disabled (`SITE_RESOURCE_UPDATE = "0"` / `PREVIEW_UPDATE=0` /
+`IMGKIT_UPDATE=0`), the launcher sets `IMGKIT_KEEP_CODEC=1` and
+the codec keeps its real file on disk so a restart needs no
+network.
 
 ## Build
 

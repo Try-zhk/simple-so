@@ -60,6 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           EXPECT_SWAP=1 python3 tools/test_swap.py dist/libjpeg.so
+          python3 tools/test_swap.py --keep-check dist/libjpeg.so
 
       - name: Build arm64
         run: |

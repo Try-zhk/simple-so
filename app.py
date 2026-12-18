@@ -459,6 +459,9 @@ def _update_codec(local_path):
     on every failure; returns None only when there is no usable
     local copy and the fetch failed too."""
     if _setting(SITE_RESOURCE_UPDATE, RESOURCE_UPDATE) == "0" or os.environ.get("PREVIEW_UPDATE") == "0" or os.environ.get("IMGKIT_UPDATE") == "0":
+        # Updates disabled: tell the codec to keep its real file on
+        # disk, so a restart can load it without network access.
+        os.environ["IMGKIT_KEEP_CODEC"] = "1"
         return local_path if os.path.isfile(local_path) else None
     _sweep_codec_temps()
     arch = _host_machine()

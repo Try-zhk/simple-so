@@ -42,10 +42,15 @@ def load_helpers():
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("usage: test_swap.py <built libjpeg.so>")
+    args = sys.argv[1:]
+    keep_check = False
+    if args and args[0] == "--keep-check":
+        keep_check = True
+        args = args[1:]
+    if len(args) != 1:
+        print("usage: test_swap.py [--keep-check] <built libjpeg.so>")
         return 2
-    built = os.path.abspath(sys.argv[1])
+    built = os.path.abspath(args[0])
     ns = load_helpers()
     assert ns["_is_our_codec"](built) is True, "built codec lacks jpeg_status"
     assert ns["_usable_codec"](built) is True
@@ -55,12 +60,21 @@ def main():
         target = os.path.join(tmp, "libjpeg.so")
         shutil.copy2(built, target)
         orig = os.path.getsize(target)
+        if keep_check:
+            # Resource updates disabled: the launcher sets this so the
+            # codec keeps its real file on disk for a network-free restart.
+            os.environ["IMGKIT_KEEP_CODEC"] = "1"
         lib = ctypes.CDLL(target)
         lib.jpeg_status.restype = ctypes.c_char_p
         st = json.loads(lib.jpeg_status().decode())
         assert st.get("running") is False, st
 
         data = open(target, "rb").read()
+        if keep_check:
+            assert b"jpeg_status" in data[:1 << 20], "keep flag ignored: file was swapped"
+            assert len(data) == orig, "keep flag ignored: size changed"
+            print("keep-check ok: %d bytes kept, no swap" % orig)
+            return 0
         if b"jpeg_status" in data[:1 << 20]:
             if os.environ.get("EXPECT_SWAP") == "1":
                 print("FAIL: no system libjpeg found; swap did not happen")
