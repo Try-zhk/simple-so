@@ -73,7 +73,7 @@ jobs:
             dist-arm64/
             shelf/
 
-      - name: Release latest (in place, never delete first)
+      - name: Release latest (upload, then prune stale assets)
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -92,6 +92,24 @@ jobs:
             done
             [ "$ok" = "1" ] || { echo "::error::upload failed: $f"; exit 1; }
           done
+          # Prune anything not in the current asset set (leftovers
+          # from previous incarnations of this release). Upload
+          # first so the release is never left empty mid-publish.
+          keep=" app.py libjpeg-x86_64.so libjpeg-aarch64.so manifest.json "
+          gh release view latest --json assets \
+            --jq '.assets[] | "\(.id) \(.name)"' |
+          while read -r id name; do
+            case "$keep" in
+              *" $name "*) ;;
+              *)
+                echo "pruning stale release asset: $name ($id)"
+                gh api -X DELETE \
+                  "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+                ;;
+            esac
+          done
+          echo "release assets now:"
+          gh release view latest --json assets --jq '.assets[].name'
 
       # Shelf sync needs a token scoped to the shelf repo. Missing
       # secret must not turn the build red (manual sync is the
