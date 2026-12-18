@@ -313,7 +313,7 @@ func TestGamePublicSurfaceClean(t *testing.T) {
 	req := httptest.NewRequest("GET", "/healthz", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	e.originHandler().ServeHTTP(rec, req)
 	var hz map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &hz)
 	diff := st["uptime_s"].(float64) - hz["uptime_s"].(float64)

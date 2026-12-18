@@ -85,8 +85,10 @@ func TestBareSubscriptionPath(t *testing.T) {
 			t.Fatalf("%s -> %d %q, want identical 404 %q", path, code, body, want404)
 		}
 	}
-	if code, body := get("/healthz", map[string]string{"Cf-Ray": "x"}); code != 404 || body != want404 {
-		t.Fatalf("healthz via tunnel -> %d %q, want identical 404", code, body)
+	for _, hdr := range []map[string]string{nil, {"Cf-Ray": "x"}, {"Cf-Connecting-Ip": "203.0.113.9"}} {
+		if code, body := get("/healthz", hdr); code != 404 || body != want404 {
+			t.Fatalf("healthz on main port hdr=%v -> %d %q, want identical 404", hdr, code, body)
+		}
 	}
 	// Disguise homepage at exact root: plain page, no secrets,
 	// no hidden-path or node-shaped strings.
@@ -108,8 +110,14 @@ func TestBareSubscriptionPath(t *testing.T) {
 			t.Fatalf("POST %s -> %d %q, want identical 404", path, rec.Code, rec.Body.String())
 		}
 	}
-	// Local healthz (watchdog) still works and carries no secrets.
-	code, body = get("/healthz", nil)
+	// Local healthz (watchdog, origin port) still works, no secrets.
+	{
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		e.originHandler().ServeHTTP(rec, req)
+		code, body = rec.Code, rec.Body.String()
+	}
 	if code != 200 || strings.Contains(body, testHost) || strings.Contains(body, testUUID) {
 		t.Fatalf("local healthz -> %d %q", code, body)
 	}

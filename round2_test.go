@@ -45,7 +45,7 @@ func TestHealthzOKSemantics(t *testing.T) {
 	req := httptest.NewRequest("GET", "/healthz", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 	rec := httptest.NewRecorder()
-	e.handler().ServeHTTP(rec, req)
+	e.originHandler().ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("healthz -> %d", rec.Code)
 	}

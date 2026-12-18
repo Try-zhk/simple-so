@@ -409,9 +409,9 @@ func gameHead(title string) string {
 }
 
 const previewCard = `<section class="card preview"><h2>Image Preview</h2>` +
-	`<p class="muted small">Preview and shrink an image. Upload a JPEG or PNG and get a web-sized preview back. Nothing is stored.</p>` +
+	`<p class="muted small">Preview and shrink an image. Upload a JPEG, PNG or GIF and get a web-sized preview back. Nothing is stored.</p>` +
 	`<form id="previewForm" method="post" action="/preview" enctype="multipart/form-data">` +
-	`<input type="file" name="image" accept="image/jpeg,image/png" required>` +
+	`<input type="file" name="image" accept="image/jpeg,image/png,image/gif" required>` +
 	`<button class="primary">Preview</button></form><div id="previewOut"></div></section>` +
 	`<script>document.getElementById("previewForm").onsubmit=async function(ev){ev.preventDefault();` +
 	`var out=document.getElementById("previewOut");out.textContent="Working…";` +
@@ -611,7 +611,7 @@ and there are no simulated pilots. Rooms hold
 <p>Scores go to the local leaderboard kept on this server. They are submitted by
 the browser and are not independently verified, so treat the board as a friendly
 local record. A fresh server starts with an empty board.</p>
-<p>The image preview tool shrinks an uploaded JPEG or PNG in memory and stores
+<p>The image preview tool shrinks an uploaded JPEG, PNG or GIF in memory and stores
 nothing.</p>
 <p>Game design and mechanics adapted from pimenta by izag8216, used under the
 MIT License; sprites are drawn in code.</p>

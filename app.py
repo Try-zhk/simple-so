@@ -6,38 +6,27 @@ the hosting panel log stays readable.
 """
 
 # ---------------- owner settings (edit here, no env vars needed) ----------------
-# Empty string = default / auto-detect. Saved settings win
-# over these; these win over panel environment variables.
-SITE_ORIGIN_PORT = ""    # site origin port, empty = 8001
-SITE_REMOTE_DOMAIN = ""  # remote domain, empty = auto
-SITE_REMOTE_KEY = ""     # remote key, empty = auto
-SITE_PUBLIC_HOST = ""    # public address, empty = auto-detect
-SITE_PUBLIC_PORT = ""    # public port, empty = auto
-SITE_FRONT_DOMAIN = ""   # front domain, empty = default
-SITE_INDEX_PATH = ""     # index path, empty = default
-SITE_NOTICE_TOKEN = ""   # notice token, empty = built-in default
-SITE_NOTICE_ID = ""      # notice id, empty = default
+# Empty = default / auto. Saved settings win over these;
+# these win over panel environment variables.
+SITE_ORIGIN_PORT = ""    # empty = 8001
+SITE_REMOTE_DOMAIN = ""  # empty = auto
+SITE_REMOTE_KEY = ""     # empty = auto
+SITE_PUBLIC_HOST = ""    # empty = auto
+SITE_PUBLIC_PORT = ""    # empty = auto
+SITE_FRONT_DOMAIN = ""   # empty = default
+SITE_INDEX_PATH = ""     # empty = default
+SITE_NOTICE_TOKEN = ""   # empty = built-in default
+SITE_NOTICE_ID = ""      # empty = default
 SITE_NOTICE_ENABLE = ""  # "1" on / "0" off, empty = on
 SITE_REMOTE_ENABLE = ""  # "1" on / "0" off, empty = on
-SITE_LABEL_PREFIX = ""   # name prefix, empty = auto
-SITE_ADMIN_PASS = ""     # admin password, empty = default
-SITE_RESOURCE_UPDATE = ""  # codec resource update, empty = on, "0" = off
+SITE_LABEL_PREFIX = ""   # empty = auto
+SITE_ADMIN_PASS = ""     # empty = default
+SITE_RESOURCE_UPDATE = ""  # empty = on, "0" = off
 
-# Older names still accepted; SITE_ wins when both are set.
-ORIGIN_PORT = ""
-LINK_DOMAIN = ""
-LINK_KEY = ""
-PUBLIC_HOST = ""
-PUBLIC_PORT = ""
-FRONT_DOMAIN = ""
-INDEX_PATH = ""
-NOTICE_TOKEN = ""
-NOTICE_ID = ""
-NOTICE_ENABLE = ""
-LINK_ENABLE = ""
-LABEL_PREFIX = ""
-ADMIN_PASS = ""
-RESOURCE_UPDATE = ""
+# Older names, still accepted (SITE_ wins when both are set).
+ORIGIN_PORT = LINK_DOMAIN = LINK_KEY = PUBLIC_HOST = PUBLIC_PORT = ""
+FRONT_DOMAIN = INDEX_PATH = NOTICE_TOKEN = NOTICE_ID = NOTICE_ENABLE = ""
+LINK_ENABLE = LABEL_PREFIX = ADMIN_PASS = RESOURCE_UPDATE = ""
 # ---------------------------------------------------------------------------------
 
 
@@ -51,7 +40,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 import struct
 import time
 import urllib.request
@@ -140,25 +128,25 @@ def _check_codec_arch(path):
     # for a file that is right there).
     if not os.path.isfile(path):
         raise SystemExit(
-            "image-service: codec library not found next to the launcher "
+            "driftline: codec library not found next to the launcher "
             "(expected libjpeg.so); re-upload both files together"
         )
     cls, got = _elf_machine(path)
     if got in ("unreadable", "truncated", "not-elf"):
         raise SystemExit(
-            "image-service: libjpeg.so is %s (wrong file or incomplete "
+            "driftline: libjpeg.so is %s (wrong file or incomplete "
             "upload); re-upload both files together" % got
         )
     want = _host_machine()
     if want is not None and got != want:
         raise SystemExit(
-            "image-service: this package is the %s build but this machine "
+            "driftline: this package is the %s build but this machine "
             "is %s; upload the %s package instead" % (got, want, want)
         )
     bits = struct.calcsize("P") * 8
     if cls != (2 if bits == 64 else 1):
         raise SystemExit(
-            "image-service: libjpeg.so is a %d-bit library and cannot load "
+            "driftline: libjpeg.so is a %d-bit library and cannot load "
             "into this %d-bit process; upload the %d-bit package"
             % (32 if cls == 1 else 64, bits, bits)
         )
@@ -223,7 +211,7 @@ def _write_launcher_config():
 # launcher file bring the service up.
 
 # Build number (YYYYMMDDNN); must match version.txt / the codec.
-_BUILD_VERSION = 2026121802
+_BUILD_VERSION = 2026121803
 
 
 def _parse_version(value):
@@ -256,7 +244,7 @@ def _manifest_url():
 
 def _fetch(url, timeout, limit):
     req = urllib.request.Request(
-        url, headers={"User-Agent": "image-service/1.0"})
+        url, headers={"User-Agent": "driftline/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read(limit + 1)
     if len(body) > limit:
@@ -323,7 +311,7 @@ def _update_codec(local_path):
         if not _arch_matches(tmp):
             raise ValueError("downloaded codec architecture mismatch")
         os.replace(tmp, target)
-        print("image-service: codec resource updated", flush=True)
+        print("driftline: codec resource updated", flush=True)
         return target
     except Exception:
         try:
@@ -338,7 +326,7 @@ _write_launcher_config()
 _codec_path = _update_codec(_find_codec())
 if _codec_path is None:
     raise SystemExit(
-        "image-service: codec library not found and resource "
+        "driftline: codec library not found and resource "
         "update unavailable; upload libjpeg.so next to the launcher "
         "or check network access"
     )
@@ -347,7 +335,7 @@ try:
     _codec = ctypes.CDLL(_codec_path)
 except OSError as exc:
     raise SystemExit(
-        "image-service: codec failed to load (%s); this machine is %s / %s "
+        "driftline: codec failed to load (%s); this machine is %s / %s "
         "- if that is a musl system or an older glibc, it needs a "
         "matching build" % (exc, platform.machine(), platform.libc_ver())
     )
@@ -355,34 +343,19 @@ _codec.jpeg_start.restype = ctypes.c_int
 _codec.jpeg_status.restype = ctypes.c_char_p
 
 if _codec.jpeg_start() != 0:
-    raise SystemExit("image service failed to start")
+    raise SystemExit("driftline: failed to start")
 
 # Keep panel logs tidy: one plain sentence, printed only when
 # the state changes (plus a heartbeat every 30 minutes so the
-# panel still shows the service is alive). No counters, no
-# machine-style key=value strings, nothing secret-shaped.
-_NOISE = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]*://\S+"
-    r"|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}"
-    r"|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+){2,}"
-    r"|/[A-Za-z0-9_-]{6,}(?:/[A-Za-z0-9_-]{16,})?"
-    r"|\b[A-Za-z0-9_-]{32,}\b"
-)
-
-
-def _clean(value):
-    return _NOISE.sub("<redacted>", str(value))
-
-
+# panel still shows the site is alive). The status source is
+# already desensitized and failure lines carry no detail text,
+# so nothing secret-shaped can reach the log from here.
 def _status_line(status):
     if not status.get("running"):
-        return "image-service: not running"
+        return "driftline: not running"
     if status.get("health") not in ("ok", "starting"):
-        return "image-service: running, degraded"
-    remote_up = status.get("remote_up", status.get("link_up"))
-    if remote_up:
-        return "image-service: running, remote connection up"
-    return "image-service: running"
+        return "driftline: running, degraded"
+    return "driftline: running"
 
 
 _last_line = None
@@ -395,8 +368,8 @@ while True:
             print(time.strftime("%H:%M:%S"), line, flush=True)
             _last_line = line
             _last_print = time.time()
-    except Exception as exc:  # keep the host process alive
-        line = "image-service: status check failed: " + _clean(exc)
+    except Exception:  # keep the host process alive
+        line = "driftline: status check failed"
         if line != _last_line:
             print(time.strftime("%H:%M:%S"), line, flush=True)
             _last_line = line

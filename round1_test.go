@@ -109,14 +109,14 @@ func TestReadyLogGate(t *testing.T) {
 	e.tunnelUp = false
 	e.tunnelHost = ""
 	e.publishNodes() // direct ready, remote not: silence
-	if n := countLog("image-service: ready"); n != 0 {
+	if n := countLog("driftline: ready"); n != 0 {
 		t.Fatalf("ready announced before remote registration (%d lines)", n)
 	}
 	e.tunnelUp = true
 	e.tunnelHost = testHost
 	e.publishNodes()
 	e.publishNodes()
-	if n := countLog("image-service: ready"); n != 1 {
+	if n := countLog("driftline: ready"); n != 1 {
 		t.Fatalf("ready lines = %d, want exactly 1", n)
 	}
 	if _, err := os.Stat(filepath.Join(dir, legacyNodesFileName)); !os.IsNotExist(err) {
@@ -128,10 +128,10 @@ func TestReadyLogGate(t *testing.T) {
 // consecutive duplicates.
 func TestLogDedupAlternating(t *testing.T) {
 	resetLog(t)
-	logf("image-service: remote connection unavailable, retrying")
-	logf("image-service: service degraded")
-	logf("image-service: remote connection unavailable, retrying")
-	logf("image-service: service degraded")
+	logf("driftline: remote connection unavailable, retrying")
+	logf("driftline: service degraded")
+	logf("driftline: remote connection unavailable, retrying")
+	logf("driftline: service degraded")
 	if got := len(logTail(10)); got != 2 {
 		t.Fatalf("log lines = %d, want 2 after dedup: %v", got, logTail(10))
 	}

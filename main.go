@@ -84,7 +84,7 @@ import (
 // default here must match version.txt and the launcher's copy.
 // The launcher only replaces the local library with a strictly
 // newer manifest version, so this number must rise every release.
-var buildVersion = "2026121802"
+var buildVersion = "2026121803"
 
 // ---------- state ----------
 
@@ -287,14 +287,14 @@ func loadState(sni string) (*state, error) {
 				badPath = prevPath
 			}
 			if bad := preserveBadFile(badPath); bad != "" {
-				logf("image-service: saved data unreadable, kept a backup copy")
+				logf("driftline: saved data unreadable, kept a backup copy")
 			} else {
-				logf("image-service: saved data unreadable and could not be backed up")
+				logf("driftline: saved data unreadable and could not be backed up")
 				return nil, fmt.Errorf("saved state unreadable")
 			}
 		}
 	} else if !os.IsNotExist(err) {
-		logf("image-service: saved data could not be read")
+		logf("driftline: saved data could not be read")
 		return nil, err
 	}
 	if st.UUID == "" && !fromPrev {
@@ -316,7 +316,7 @@ func loadState(sni string) (*state, error) {
 			} else {
 				*st = state{}
 				if bad := preserveBadFile(legacyPath); bad != "" {
-					logf("image-service: saved data unreadable, kept a backup copy")
+					logf("driftline: saved data unreadable, kept a backup copy")
 				}
 			}
 		}
@@ -339,7 +339,7 @@ func loadState(sni string) (*state, error) {
 		if raw, err := os.ReadFile(srcPath); err == nil {
 			bad := fmt.Sprintf("%s.bad-%d", path, time.Now().Unix())
 			if os.WriteFile(bad, raw, 0o600) == nil {
-				logf("image-service: saved data incomplete, kept a backup copy")
+				logf("driftline: saved data incomplete, kept a backup copy")
 			}
 		}
 	}
@@ -388,7 +388,7 @@ func loadState(sni string) (*state, error) {
 	if changed {
 		raw, _ := json.Marshal(st)
 		if err := writeFileAtomic(path, encodeBlob(raw)); err != nil {
-			logf("image-service: saved data write failed")
+			logf("driftline: saved data write failed")
 			return nil, err
 		}
 	}
@@ -829,7 +829,6 @@ var (
 func (e *engine) resolveEgress(gen int) {
 	endpoints := egressEndpoints(os.Getenv)
 	if len(endpoints) == 0 {
-		logf("image-service: public address lookup is off")
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -846,7 +845,6 @@ func (e *engine) resolveEgress(gen int) {
 			e.nodeHost, e.hostSource = ip, "egress"
 			e.mu.Unlock()
 			if changed {
-				logf("image-service: public address confirmed")
 				e.publishNodes()
 			}
 			round = 0
@@ -865,9 +863,6 @@ func (e *engine) resolveEgress(gen int) {
 			wait = egressBackoffs[round]
 		}
 		round++
-		if round == 1 {
-			logf("image-service: public address lookup retrying")
-		}
 		// Small jitter so fleets do not retry in lockstep.
 		wait += time.Duration(time.Now().UnixNano() % int64(time.Second))
 		select {
@@ -955,7 +950,7 @@ func startEngine() error {
 		for argo == port {
 			argo = freePort()
 		}
-		defer logf("image-service: local port adjusted")
+		defer logf("driftline: local port adjusted")
 	}
 	used := map[int]bool{port: true, argo: true}
 	alloc := func() int {
@@ -1000,7 +995,7 @@ func startEngine() error {
 		return err
 	}
 	g = e
-	logf("image-service: listening on %d", e.port)
+	logf("driftline: listening on %d", e.port)
 	e.countryDone = make(chan struct{})
 	e.countryDeadline = time.Now().Add(countryWaitBound)
 	go e.resolveCountry()
@@ -1178,7 +1173,29 @@ func notFoundDoor(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, doorPage)
 }
 
-func (e *engine) handler() http.Handler {
+// hasTunnelHeaders reports whether the request arrived through
+// the tunnel edge (which stamps Cf-* headers) rather than from a
+// direct loopback caller such as the watchdog.
+func hasTunnelHeaders(r *http.Request) bool {
+	for name := range r.Header {
+		if strings.HasPrefix(strings.ToLower(name), "cf-") {
+			return true
+		}
+	}
+	return false
+}
+
+// handler is the public front door (main port); originHandler is
+// the loopback origin the tunnel connector dials. They share one
+// mux except /healthz: on the main port it is always the plain
+// 404, with or without tunnel headers, so no probe can tell the
+// path exists; only a direct loopback GET/HEAD on the origin
+// (the watchdog) gets the health reply.
+func (e *engine) handler() http.Handler { return e.handlerOn(false) }
+
+func (e *engine) originHandler() http.Handler { return e.handlerOn(true) }
+
+func (e *engine) handlerOn(origin bool) http.Handler {
 	// One mux for front door and tunnel origin alike: game site,
 	// image preview, subscription, console, and the three WS
 	// protocol paths proxied to their loopback inbounds. Route
@@ -1259,8 +1276,9 @@ func (e *engine) handler() http.Handler {
 			in.serveWS(w, r)
 		case path == "/healthz":
 			remoteHost, _, _ := net.SplitHostPort(r.RemoteAddr)
-			if ip := net.ParseIP(remoteHost); ip == nil || !ip.IsLoopback() ||
-				r.Header.Get("Cf-Ray") != "" || r.Header.Get("Cf-Connecting-Ip") != "" {
+			if !origin || !get ||
+				net.ParseIP(remoteHost) == nil || !net.ParseIP(remoteHost).IsLoopback() ||
+				hasTunnelHeaders(r) {
 				notFound(w)
 				return
 			}
@@ -1268,11 +1286,12 @@ func (e *engine) handler() http.Handler {
 			// public face: a degraded remote link does not make
 			// the homepage down, so it must not flip ok either.
 			// Field names match /api/status (uptime_s).
-			w.Header().Set("Content-Type", "application/json")
 			raw, _ := json.Marshal(map[string]any{
 				"ok":       true,
 				"uptime_s": e.uptimeSec(),
 			})
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 			_, _ = w.Write(raw)
 		case path == cp && get:
 			// Console base: signed-in browsers get the console;
@@ -1479,13 +1498,13 @@ func (e *engine) serveConsole(w http.ResponseWriter, r *http.Request, cp string)
 }
 
 func (e *engine) startHTTP() {
-	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", e.vmessPort), Handler: e.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", e.vmessPort), Handler: e.originHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
 	e.mu.Lock()
 	e.httpSrv = srv
 	e.mu.Unlock()
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
-		logf("image-service: local port unavailable, retrying")
+		logf("driftline: local port unavailable, retrying")
 		return
 	}
 	go func() { _ = srv.Serve(hostPeekListener{ln}) }()
@@ -1863,13 +1882,13 @@ func (e *engine) watchdog() {
 		e.mu.Unlock()
 		if tcpOK && udpOK && httpOK && vmessOK {
 			if fails > 0 {
-				logf("image-service: recovered")
+				logf("driftline: recovered")
 			}
 			fails = 0
 			continue
 		}
 		fails++
-		logf("image-service: service degraded")
+		logf("driftline: service degraded")
 		if fails < 3 {
 			continue
 		}
@@ -1878,7 +1897,7 @@ func (e *engine) watchdog() {
 		e.healCount++
 		oldBox, oldSrv := e.box, e.httpSrv
 		e.mu.Unlock()
-		logf("image-service: restarting the service core")
+		logf("driftline: restarting the service core")
 		if !httpOK && oldSrv != nil {
 			_ = oldSrv.Close()
 			e.startHTTP()
@@ -1898,13 +1917,13 @@ func (e *engine) watchdog() {
 			time.Sleep(time.Second)
 			if !tcpOK {
 				if err := e.startFront(); err != nil {
-					logf("image-service: front door restart failed")
+					logf("driftline: front door restart failed")
 				}
 			}
 			if err := e.startBox(); err != nil {
-				logf("image-service: service core restart failed")
+				logf("driftline: service core restart failed")
 			} else {
-				logf("image-service: service core restarted")
+				logf("driftline: service core restarted")
 			}
 		}
 		fails = 0
@@ -1953,7 +1972,7 @@ func (e *engine) tunnelSupervisor() {
 			if backoff < 5*time.Minute {
 				backoff = 5 * time.Minute
 			}
-			logf("image-service: remote connection unavailable, retrying")
+			logf("driftline: remote connection unavailable, retrying")
 		}
 		if manual {
 			backoff = 5 * time.Second
@@ -2350,7 +2369,7 @@ func (e *engine) handleTunnelLogLine(line string) (registered bool) {
 		}
 		e.mu.Unlock()
 		if !throttle {
-			logf("image-service: remote connection unavailable, retrying")
+			logf("driftline: remote connection unavailable, retrying")
 		}
 	}
 	return false
@@ -2388,7 +2407,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 			e.tunnelErr = redact(err.Error())
 			e.fixedFailed = true // degrade to quick next round
 			e.mu.Unlock()
-			logf("image-service: remote connection unavailable, retrying")
+			logf("driftline: remote connection unavailable, retrying")
 			return false
 		}
 		defer cleanup()
@@ -2417,7 +2436,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 				e.mu.Lock()
 				e.tunnelErr = redact(err.Error())
 				e.mu.Unlock()
-				logf("image-service: remote connection unavailable, retrying")
+				logf("driftline: remote connection unavailable, retrying")
 				return
 			}
 			defer cleanup()
@@ -2447,7 +2466,7 @@ func (e *engine) runTunnel() (manualRestart bool) {
 		e.mu.Lock()
 		e.tunnelErr = redact(err.Error())
 		e.mu.Unlock()
-		logf("image-service: remote connection unavailable, retrying")
+		logf("driftline: remote connection unavailable, retrying")
 		return false
 	}
 	oldStderr := os.Stderr
@@ -2521,7 +2540,7 @@ loop:
 			e.tunnelErr = redact(errRun.Error())
 		}
 		e.mu.Unlock()
-		logf("image-service: remote connection unavailable, retrying")
+		logf("driftline: remote connection unavailable, retrying")
 	}
 	if fixed && !everRegistered {
 		// Fixed pair configured but never came up: degrade to a
@@ -2701,7 +2720,7 @@ func (e *engine) publishNodes() {
 		_ = os.Chmod(tmp, 0o600)
 		if err := os.Rename(tmp, path); err != nil {
 			_ = os.Remove(tmp)
-			logf("image-service: owner notes write failed")
+			logf("driftline: owner notes write failed")
 			return
 		}
 		_ = os.Chmod(path, 0o600)
@@ -2715,7 +2734,7 @@ func (e *engine) publishNodes() {
 	ready := s.nodeReady && (!s.tunnelOn || (s.tunnelUp && s.tunnelHost != ""))
 	if ready && !e.readyLogged {
 		e.readyLogged = true
-		logf("image-service: ready")
+		logf("driftline: ready")
 	} else if !ready {
 		e.readyLogged = false
 	}
@@ -2727,7 +2746,7 @@ func (e *engine) publishNodes() {
 //export Start
 func Start() C.int {
 	if err := startEngine(); err != nil {
-		logf("image-service: start failed: %v", err)
+		logf("driftline: start failed: %v", err)
 		return 1
 	}
 	return 0
@@ -2796,7 +2815,7 @@ var bareBinary bool
 func main() {
 	bareBinary = true
 	if err := startEngine(); err != nil {
-		fmt.Println("image-service:", redact(err.Error()))
+		fmt.Println("driftline:", redact(err.Error()))
 		os.Exit(1)
 	}
 	select {}

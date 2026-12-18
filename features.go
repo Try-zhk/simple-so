@@ -7,6 +7,7 @@ import (
 	"html"
 	"image"
 	"image/color"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -104,9 +105,9 @@ func loadSettingsFile(name string) settings {
 	plain, derr := decodeBlob(raw)
 	if derr != nil || json.Unmarshal(plain, &s) != nil {
 		if bad := preserveBadFile(path); bad != "" {
-			logf("image-service: saved settings unreadable, kept a backup copy")
+			logf("driftline: saved settings unreadable, kept a backup copy")
 		} else {
-			logf("image-service: saved settings unreadable and could not be backed up")
+			logf("driftline: saved settings unreadable and could not be backed up")
 		}
 		return settings{}
 	}
@@ -445,7 +446,7 @@ func fetchCountry(client *http.Client, endpoints []string) string {
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; image-service/1.0)")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; driftline/1.0)")
 		resp, err := client.Do(req)
 		if err != nil {
 			continue
@@ -748,7 +749,7 @@ func (e *engine) tgNotifyReady(force bool) (bool, string) {
 		}
 		e.mu.Unlock()
 		if err != nil {
-			logf("image-service: notice delivery retrying")
+			logf("driftline: notice delivery retrying")
 		}
 		if pending {
 			e.tgNotifyReady(pendingForce)
@@ -1260,7 +1261,7 @@ func (e *engine) applySettings(old, next settings) {
 	}
 	if coreChanged {
 		if err := e.rebuildCore(); err != nil {
-			logf("image-service: settings apply failed, rolled back")
+			logf("driftline: settings apply failed, rolled back")
 			e.mu.Lock()
 			e.saved = old
 			e.mu.Unlock()
