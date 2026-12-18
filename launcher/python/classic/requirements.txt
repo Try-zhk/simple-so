@@ -1,7 +1,0 @@
-# Driftline asset-pack unpacking: zstandard decompresses the cached
-# content bundle, cryptography verifies its signatures.
-# Exact pins, not ranges: a range lets a deployment silently pick up
-# an untested release on reinstall. These are the versions CI tests
-# (tools/requirements-ci.txt carries the same pair, hash-locked).
-zstandard==0.23.0
-cryptography==43.0.3

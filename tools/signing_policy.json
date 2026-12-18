@@ -1,6 +1,0 @@
-{
-  "mode": "unsigned-declared",
-  "note": "声明式空钥期（G1 未设钥）：MANIFEST_SIGNING_KEY 未配置时允许未签名发布并在 CI summary 明示。设钥时必须同批把 mode 改为 required 并把公钥填进启动器 UPDATE_KEYS；pack 一旦出现已签清单，钥缺失即拒发（已签渠道不静默降级）。删除本文件或改坏格式 = 拒发（fail-closed）。",
-  "classic_manifest": "declared: classic launchers verify asset hashes when assets.json is present and continue unverified with an explicit log declaration when the manifest is unavailable; classic has no signed-manifest channel, thin is the signature-enforced form",
-  "go_release_keys": "declared: Go releaseKeys (net_verify.go) and manifestPubKeys (heying_manifest.go) reconcile with launcher UPDATE_KEYS at publish time; non-empty Go table must contain the signing pubkey, empty is the declared hash-only era. G1 ceremony fills UPDATE_KEYS and releaseKeys in the same change."
-}

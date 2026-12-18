@@ -1,1 +1,0 @@
-# Driftline game server: standard library only, no third-party packages.

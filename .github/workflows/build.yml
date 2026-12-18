@@ -1,0 +1,114 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Tools (garble, zig, xz)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils
+          go install mvdan.cc/garble@v0.18.0
+          curl -fsSL -o /tmp/zig.tar.xz \
+            https://ziglang.org/download/0.15.1/zig-x86_64-linux-0.15.1.tar.xz
+          tar -xJf /tmp/zig.tar.xz -C /tmp
+          echo "/tmp/zig-x86_64-linux-0.15.1" >> "$GITHUB_PATH"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build x86_64
+        run: |
+          set -euo pipefail
+          mkdir -p dist shelf
+          BUILD=.build OUT=dist/libjpeg.so ./build.sh
+          cp app.py dist/app.py
+          cp dist/libjpeg.so shelf/libjpeg-x86_64.so
+
+      - name: Build arm64
+        run: |
+          set -euo pipefail
+          mkdir -p dist-arm64
+          BUILD=.build-arm64 OUT=dist-arm64/libjpeg.so \
+            GOARCH=arm64 EXPECT_ARCH=aarch64 \
+            CC="zig cc -target aarch64-linux-gnu.2.36" \
+            STRIP="python3 tools/strip_any.py" ./build.sh
+          cp app.py dist-arm64/app.py
+          cp dist-arm64/libjpeg.so shelf/libjpeg-aarch64.so
+
+      - name: Manifest
+        run: |
+          python3 tools/make_manifest.py \
+            shelf/libjpeg-x86_64.so shelf/libjpeg-aarch64.so \
+            shelf/manifest.json "$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          cat shelf/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imgkit
+          path: |
+            dist/
+            dist-arm64/
+            shelf/
+
+      - name: Release latest (in place, never delete first)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "codec latest" \
+              --notes "image codec builds" || gh release view latest >/dev/null
+          fi
+          for f in dist/app.py shelf/libjpeg-x86_64.so \
+                   shelf/libjpeg-aarch64.so shelf/manifest.json; do
+            ok=0
+            for attempt in 1 2 3; do
+              if gh release upload latest "$f" --clobber; then ok=1; break; fi
+              sleep 5
+            done
+            [ "$ok" = "1" ] || { echo "::error::upload failed: $f"; exit 1; }
+          done
+
+      # Shelf sync needs a token scoped to the shelf repo. Missing
+      # secret must not turn the build red (manual sync is the
+      # established workaround), but it is never silent either.
+      - name: Sync shelf (imgkit subtree)
+        if: github.ref == 'refs/heads/main'
+        env:
+          EDGE_TOKEN: ${{ secrets.EDGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${EDGE_TOKEN:-}" ]; then
+            echo "::warning::EDGE_TOKEN is not configured; shelf NOT updated (launchers keep fetching the previous build); manual sync required"
+            {
+              echo "### ❌ 货架未更新：EDGE_TOKEN 未配置，需手动同步"
+              echo ""
+              echo "release 资产已上传，但货架 imgkit 子树未同步，启动器仍拉旧包。配置 EDGE_TOKEN secret 后重跑，或手动同步。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 tools/publish_shelf.py shelf
